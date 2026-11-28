@@ -1,5 +1,10 @@
 # Avances recientes
 
+## 0.10.8 (2026-11-28)
+- Actualizador blindado sin cambiar el esquema de `latest.json`: manifiesto acotado a 1 MiB, redirects HTTPS solo a GitHub/CDN, firma minisign con `version:` obligatoria en `.deb`/`.rpm`, semver estricto y re-verificación del SHA-256 justo antes de abrir el instalador.
+- Bóveda: `device_id` validado, copias confinadas a `longlife`, anti-symlinks en escritura, cap de payload, permisos 0600 en índice/delta y locks consistentes; SAF con fallo cerrado.
+- Webview: allowlist de navegación, `freezePrototype` y CSP sin `unsafe-inline`; buscador con lecturas acotadas. Detalles en `docs/releases/v0.10.8.md`. Sin cambios en `omega`, `longlife`, claves ni formato de manifiesto.
+
 ## 0.10.7 (2026-11-27)
 - Búsqueda de alimentos estable en Windows: Search-a-licious es la vía principal y devuelve las macros (`nutriments`) en la misma respuesta, así que una búsqueda cuesta **una petición** en vez de leer cada producto. Los 2 hosts legacy quedan solo como respaldo, con backoff y límite de peticiones.
 - La build de Store activa explícitamente `system-proxy`, igual que la build normal: ambas leen el proxy del registro de Windows. Linux y Android conservan su ruta original.

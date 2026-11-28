@@ -2,8 +2,8 @@
 
 > **Índice técnico detallado de Better Tracker (Better Fitness Tracker).**
 >
-> Versión del código indexada: **0.10.7** (`VERSION`, `package.json`, `src-tauri/tauri.conf.json`, `VAULT_SCHEMA_VERSION = 1`).
-> Fecha del índice: **2026-11-28** (sincronizado tras el endurecimiento de seguridad del updater, la bóveda y el buscador).
+> Versión del código indexada: **0.10.8** (`VERSION`, `package.json`, `src-tauri/tauri.conf.json`, `VAULT_SCHEMA_VERSION = 1`).
+> Fecha del índice: **2026-11-28** (sincronizado con la release 0.10.8: endurecimiento del updater, la bóveda y el buscador).
 >
 > Este documento **no modifica ni describe cambios en el código**: es solo un mapa de referencia.
 > Responde a la pregunta _«¿dónde está la pieza que hace que funcione cada cosa?»_.
@@ -18,7 +18,7 @@
 
 | Notación | Significado |
 | :--- | :--- |
-| `ruta/archivo.tsx:123` | Archivo y línea aproximada donde empieza el símbolo. Las líneas son las de la versión 0.10.7 y pueden moverse con edits posteriores; el **nombre del símbolo** es el dato estable. |
+| `ruta/archivo.tsx:123` | Archivo y línea aproximada donde empieza el símbolo. Las líneas son las de la versión 0.10.8 y pueden moverse con edits posteriores; el **nombre del símbolo** es el dato estable. |
 | `símbolo()` | Función, componente o método exportado. |
 | `#[tauri::command]` | Función Rust expuesta al frontend mediante `invoke("nombre")`. |
 | `LNNN` | Número de línea dentro del archivo que se está describiendo. |
@@ -737,7 +737,7 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 
 ### 10.2 Versión y firma
 
-- `VERSION = 0.10.7`, `VAULT_SCHEMA_VERSION = 1`; `scripts/sync-version.mjs` propaga la
+- `VERSION = 0.10.8`, `VAULT_SCHEMA_VERSION = 1`; `scripts/sync-version.mjs` propaga la
   versión a `package.json`, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`,
   `package-lock.json`, `snapcraft.yaml`, metainfo Flatpak y `tauri.properties` Android
   (`versionCode = major·1.000.000 + minor·1.000 + patch`).
@@ -751,7 +751,7 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
   que ninguna entrada tenga `signature` vacía (compatibilidad con clientes Android
   antiguos), que `.deb`/`.rpm`/APK tengan URL oficial, SHA-256 y tamaño válidos, y que la
   firma de `.deb`/`.rpm` incluya `version:` en el trusted comment (el cliente nuevo la exige).
-  Verificado contra el `latest.json` publicado de 0.10.7; el workflow lo ejecuta antes de publicar.
+  Verificado contra el `latest.json` publicado y con fixtures de la release 0.10.7; el workflow lo ejecuta antes de publicar.
 
 ### 10.3 Empaquetado por plataforma
 
