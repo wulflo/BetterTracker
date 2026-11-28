@@ -80,7 +80,9 @@ export default function PanelView({ deviceId, events, exercises, onRefresh, noti
   const [userAllergens, setUserAllergens] = useState<AllergenId[]>(() => {
     try {
       const raw = JSON.parse(localStorage.getItem('bt.allergens') ?? '[]');
-      return Array.isArray(raw) ? raw.filter((id): id is AllergenId => id in ALLERGEN_LABELS) : [];
+      return Array.isArray(raw)
+        ? raw.filter((id): id is AllergenId => typeof id === 'string' && Object.hasOwn(ALLERGEN_LABELS, id))
+        : [];
     } catch { return []; }
   });
   const waterSaving = useRef(false);

@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
@@ -210,17 +210,45 @@ fn save_config(app: &AppHandle, cfg: &Config) -> Result<(), String> {
     }
 }
 
+/// Compara rutas por componentes (no por texto) para decidir si `path` está
+/// realmente dentro de `base`. Un `..` en `path` nunca cuenta como «dentro»,
+/// aunque el prefijo de texto coincida (`/vault/longlife/../otro`).
+fn path_starts_with(path: &Path, base: &Path) -> bool {
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return false;
+    }
+    let mut path_components = path.components();
+    let mut base_components = base.components();
+    loop {
+        let Some(expected) = base_components.next() else {
+            return true;
+        };
+        match path_components.next() {
+            Some(actual) if actual == expected => {}
+            _ => return false,
+        }
+    }
+}
+
+/// Lee el id guardado en `config.json`. Un valor ausente, vacío o con caracteres
+/// que no puedan usarse como nombre de carpeta (por ejemplo `/etc/passwd` o
+/// `../../fuera`) se sustituye por un UUID v4 nuevo y se persiste, para que una
+/// configuración manipulada no pueda redirigir las copias fuera de la bóveda.
 pub fn device_id(app: &AppHandle) -> String {
     let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = load_config(app);
-    if cfg
-        .device_id
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("")
-        .is_empty()
-    {
+    let stored = cfg.device_id.as_deref().map(str::trim);
+    let valid = stored
+        .map(|id| validate_device_id(id).is_ok())
+        .unwrap_or(false);
+    if !valid {
         cfg.device_id = Some(uuid::Uuid::new_v4().to_string());
+        let _ = save_config(app, &cfg);
+    } else if stored != cfg.device_id.as_deref() {
+        cfg.device_id = stored.map(str::to_string);
         let _ = save_config(app, &cfg);
     }
     cfg.device_id.unwrap_or_default()
@@ -262,7 +290,13 @@ fn parse_saf_root(root_path: &str) -> Result<Option<SafRoot>, String> {
         return Ok(None);
     }
 
-    if trimmed.starts_with("content://") || trimmed.starts_with("file://") {
+    if trimmed.starts_with("file://") {
+        return Err(
+            "Las rutas file:// no son válidas como bóveda Android. Selecciona la carpeta con el selector SAF."
+                .to_string(),
+        );
+    }
+    if trimmed.starts_with("content://") {
         return Ok(Some(SafRoot {
             uri: trimmed.to_string(),
             document_top_tree_uri: Some(trimmed.to_string()),
@@ -279,23 +313,45 @@ fn parse_saf_root(root_path: &str) -> Result<Option<SafRoot>, String> {
 
     // Formato del plugin 30.x.
     if let Some(uri) = value.get("uri").and_then(|value| value.as_str()) {
-        if !uri.starts_with("content://") && !uri.starts_with("file://") {
+        if uri.starts_with("file://") {
+            return Err(
+                "Las rutas file:// no son válidas como bóveda Android. Selecciona la carpeta con el selector SAF."
+                    .to_string(),
+            );
+        }
+        if !uri.starts_with("content://") {
             return Ok(None);
+        }
+        let document_top_tree_uri = value
+            .get("documentTopTreeUri")
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        if let Some(top) = document_top_tree_uri.as_deref() {
+            if !top.starts_with("content://") {
+                return Err(
+                    "El permiso SAF guardado no es válido. Selecciona la carpeta de nuevo en Ajustes."
+                        .to_string(),
+                );
+            }
         }
         return Ok(Some(SafRoot {
             uri: uri.to_string(),
-            document_top_tree_uri: value
-                .get("documentTopTreeUri")
-                .and_then(|value| value.as_str())
-                .map(str::to_string),
+            document_top_tree_uri,
         }));
     }
 
     // Formato del plugin 2.x. La raíz elegida con el selector se guardaba con
-    // `relativeTerms` vacío, así que basta con su `topTreeUri`.
+    // `relativeTerms` vacío, así que basta con su `topTreeUri`; la asignación
+    // a ambos campos se conserva tal cual por compatibilidad.
     let Some(top_tree_uri) = value.get("topTreeUri").and_then(|value| value.as_str()) else {
         return Ok(None);
     };
+    if top_tree_uri.starts_with("file://") {
+        return Err(
+            "Las rutas file:// no son válidas como bóveda Android. Selecciona la carpeta con el selector SAF."
+                .to_string(),
+        );
+    }
     if !top_tree_uri.starts_with("content://") {
         return Ok(None);
     }
@@ -313,27 +369,60 @@ fn saf_uri_from_root(root_path: &str) -> Result<Option<FsUri>, String> {
     }))
 }
 
-/// Comprueba que el permiso persistido sigue vigente. Si el plugin no puede
-/// hacer la comprobación, se deja que falle la operación real con su error
-/// concreto en lugar de bloquear una comprobación opcional.
+/// Comprueba que el permiso persistido sigue vigente. Un error del plugin (o
+/// una URI que no sea `content://`) se propaga: continuar en ese caso dejaba la
+/// operación real fallando después con un mensaje engañoso.
 #[cfg(target_os = "android")]
 fn ensure_saf_permission(app: &AppHandle, root: &FsUri) -> Result<(), String> {
     if !root.uri.starts_with("content://") {
-        return Ok(());
+        return Err(
+            "La bóveda guardada no es una carpeta SAF válida. Selecciónala de nuevo en Ajustes."
+                .to_string(),
+        );
     }
-    if let Ok(granted) = app
+    let granted = app
         .android_fs()
         .picker()
         .check_persisted_uri_permission(root, UriPermission::ReadAndWrite)
-    {
-        if !granted {
-            return Err(
-                "El permiso de la bóveda Android se ha perdido. Selecciónala de nuevo en Ajustes."
-                    .to_string(),
-            );
-        }
+        .map_err(|error| {
+            format!("No se pudo comprobar el permiso de la bóveda Android: {error}")
+        })?;
+    if !granted {
+        return Err(
+            "El permiso de la bóveda Android se ha perdido. Selecciónala de nuevo en Ajustes."
+                .to_string(),
+        );
     }
     Ok(())
+}
+
+/// Valida la ruta local guardada en `config.json`. En Android las raíces SAF se
+/// comprueban en `parse_saf_root`; aquí solo se aceptan rutas de sistema de
+/// archivos sin `..` y con texto UTF-8 válido.
+#[cfg(not(target_os = "android"))]
+fn validate_local_vault_path(path: &Path) -> Result<PathBuf, String> {
+    let Some(raw) = path.to_str() else {
+        return Err(
+            "La ruta de la bóveda guardada no es texto válido. Selecciónala de nuevo en Ajustes."
+                .to_string(),
+        );
+    };
+    if raw.trim().is_empty() {
+        return Err(
+            "La ruta de la bóveda guardada está vacía. Selecciónala de nuevo en Ajustes."
+                .to_string(),
+        );
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(
+            "La ruta de la bóveda guardada contiene '..'. Selecciónala de nuevo en Ajustes."
+                .to_string(),
+        );
+    }
+    Ok(path.to_path_buf())
 }
 
 fn current_location(app: &AppHandle) -> Result<Option<VaultLocation>, String> {
@@ -343,7 +432,10 @@ fn current_location(app: &AppHandle) -> Result<Option<VaultLocation>, String> {
     };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Ok(None);
+        return Err(
+            "La ruta de la bóveda guardada está vacía. Selecciónala de nuevo en Ajustes."
+                .to_string(),
+        );
     }
 
     #[cfg(target_os = "android")]
@@ -363,7 +455,9 @@ fn current_location(app: &AppHandle) -> Result<Option<VaultLocation>, String> {
 
     #[cfg(not(target_os = "android"))]
     {
-        Ok(Some(VaultLocation::Local(PathBuf::from(trimmed))))
+        Ok(Some(VaultLocation::Local(validate_local_vault_path(Path::new(
+            trimmed,
+        ))?)))
     }
 }
 
@@ -589,12 +683,26 @@ fn validate_device_id(device_id: &str) -> Result<(), String> {
 /* Lectura y escritura de eventos                                     */
 /* ------------------------------------------------------------------ */
 
+/// Límite de escritura: la lectura ya descarta archivos gigantes, pero un
+/// evento serializado demasiado grande no debe llegar a escribirse.
+fn validate_event_payload_size(payload: &[u8]) -> Result<(), String> {
+    if payload.len() as u64 > MAX_LOCAL_EVENT_BYTES {
+        return Err(format!(
+            "El evento es demasiado grande ({} bytes); el límite es {} bytes.",
+            payload.len(),
+            MAX_LOCAL_EVENT_BYTES
+        ));
+    }
+    Ok(())
+}
+
 pub fn append_event(app: &AppHandle, event: &Event) -> Result<(), String> {
     validate_device_id(&event.device_id)?;
     let file_name = event_file_name(event)?;
     let location =
         current_location(app)?.ok_or_else(|| "No hay una bóveda seleccionada.".to_string())?;
     let payload = serde_json::to_vec(event).map_err(|e| e.to_string())?;
+    validate_event_payload_size(&payload)?;
 
     {
         let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -727,6 +835,20 @@ fn sync_backup_event_files(
     Ok(())
 }
 
+/// La lectura local ignora los enlaces simbólicos; la escritura debe rechazarlos
+/// antes de crear carpetas, cambiar permisos o escribir, para no dejar que un
+/// evento se publique fuera de la bóveda.
+fn reject_symlink(path: &Path, what: &str) -> Result<(), String> {
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "{what} es un enlace simbólico; no se puede escribir de forma segura."
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn write_local_event(
     root: &Path,
     event: &Event,
@@ -739,6 +861,10 @@ fn write_local_event(
         .join(DEVICES_DIR)
         .join(&event.device_id)
         .join(EVENTS_DIR);
+    if let Some(device_dir) = dir.parent() {
+        reject_symlink(device_dir, "La carpeta del dispositivo")?;
+    }
+    reject_symlink(&dir, "La carpeta de eventos")?;
     fs::create_dir_all(&dir)
         .map_err(|e| format!("No se pudo crear la carpeta del dispositivo: {e}"))?;
     if let Some(device_dir) = dir.parent() {
@@ -746,16 +872,20 @@ fn write_local_event(
     }
     harden_permissions(&dir, true);
     let file = dir.join(file_name);
+    reject_symlink(&file, "El archivo del evento")?;
     if file.is_file() {
         harden_permissions(&file, false);
         return Ok(());
     }
 
     // Escribir en un temporal y renombrar evita que un lector (o un sincronizador externo)
-    // vea un evento a medias.
+    // vea un evento a medias. `create_new` impide reaprovechar un temporal ajeno.
     let tmp = dir.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
     {
-        let mut handle = fs::File::create(&tmp)
+        let mut handle = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
             .map_err(|e| format!("No se pudo abrir el archivo de eventos: {e}"))?;
         harden_permissions(&tmp, false);
         handle
@@ -801,6 +931,10 @@ fn append_index_delta(
     len: u64,
     events: Vec<Event>,
 ) {
+    // `clear_index_deltas` trunca el journal bajo INDEX_LOCK. El append toma el
+    // mismo lock aquí (después de soltar WRITE_LOCK) para no intercalar líneas
+    // con un vaciado ni invertir el orden de los locks.
+    let _guard = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let delta = IndexDelta {
         relative: relative.to_string(),
         modified,
@@ -812,8 +946,11 @@ fn append_index_delta(
     let result = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(format!("{text}\n").as_bytes()));
+        .open(&path)
+        .and_then(|mut file| {
+            harden_permissions(&path, false);
+            file.write_all(format!("{text}\n").as_bytes())
+        });
     if let Err(error) = result {
         eprintln!("No se pudo registrar el delta del índice: {error}");
     }
@@ -828,8 +965,13 @@ fn load_index_deltas(app: &AppHandle) -> Vec<IndexDelta> {
         .collect()
 }
 
+/// El llamador mantiene INDEX_LOCK (ver `indexed_events`): el índice ya incluye
+/// estos deltas, así que el journal se puede vaciar sin perder eventos.
 fn clear_index_deltas(app: &AppHandle) {
-    let _ = fs::write(event_delta_path(app), b"");
+    let path = event_delta_path(app);
+    if fs::write(&path, b"").is_ok() {
+        harden_permissions(&path, false);
+    }
 }
 
 fn file_modified_ms(time: SystemTime) -> u128 {
@@ -885,6 +1027,9 @@ fn save_event_index(app: &AppHandle, index: &EventIndex) -> Result<(), String> {
         handle.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
         handle.sync_all().map_err(|e| e.to_string())?;
     }
+    // El índice contiene el payload completo de los eventos: se publica con
+    // los mismos permisos que el resto de la bóveda.
+    harden_permissions(&tmp, false);
     match fs::rename(&tmp, &path) {
         Ok(()) => Ok(()),
         Err(_) if path.exists() => {
@@ -1724,15 +1869,50 @@ fn prune_local_backups(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_snapshot_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
-    let parts: Vec<&str> = id.split('/').filter(|part| !part.is_empty()).collect();
-    if parts.is_empty() || parts.len() > 2 {
-        return Err("La copia seleccionada no es válida.".to_string());
+/// Comprueba la forma de un UUID (8-4-4-4-12 hexadecimal), sin exigir una
+/// versión concreta: es el identificador que genera `device_id()`.
+fn is_uuid_like_device_id(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    if bytes.len() != 36 {
+        return false;
     }
-    for part in &parts {
-        if *part == "." || *part == ".." || part.contains('\\') || part.len() > 128 {
-            return Err("La copia seleccionada no es válida.".to_string());
+    bytes.iter().enumerate().all(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            *byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
         }
+    })
+}
+
+/// Un id de copia solo puede tener segmentos de fecha (`AAAA-MM-DD`), un UUID
+/// de dispositivo o un id heredado con el alfabeto seguro (por ejemplo
+/// `device-a` o los `restored-…` de importaciones antiguas). Nunca `.`/`..`,
+/// barras invertidas ni segmentos sobrelargos que puedan escapar de `longlife`.
+fn is_snapshot_id_segment(segment: &str) -> bool {
+    if segment.is_empty() || segment.len() > 128 {
+        return false;
+    }
+    if segment == "."
+        || segment == ".."
+        || segment.contains('\\')
+        || segment.contains('/')
+    {
+        return false;
+    }
+    if is_date_name(segment) || is_uuid_like_device_id(segment) {
+        return true;
+    }
+    validate_device_id(segment).is_ok()
+}
+
+fn resolve_snapshot_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let parts: Vec<&str> = id.split('/').collect();
+    if parts.is_empty()
+        || parts.len() > 2
+        || parts.iter().any(|part| !is_snapshot_id_segment(part))
+    {
+        return Err("La copia seleccionada no es válida.".to_string());
     }
     // La copia puede vivir en la carpeta nueva o en la heredada (`Longlife`)
     // cuando la migración todavía no ha corrido o el renombrado falló.
@@ -1741,7 +1921,11 @@ fn resolve_snapshot_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
         for part in &parts {
             dir.push(part);
         }
-        if dir.is_dir() {
+        // `is_dir()` seguiría un enlace: `symlink_metadata` los rechaza.
+        if fs::symlink_metadata(&dir)
+            .map(|metadata| metadata.file_type().is_dir())
+            .unwrap_or(false)
+        {
             return Ok(dir);
         }
     }
@@ -1815,14 +1999,23 @@ pub fn run_daily_backup(app: &AppHandle, force: bool) -> Result<BackupRunResult,
     let mut skipped: Option<String> = None;
     {
         let _guard = BACKUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut cfg = load_config(app);
-        let skipped_today = cfg.backup_skip_date.as_deref() == Some(date.as_str());
+        // BACKUP_LOCK es externo, CONFIG_LOCK interno; ningún camino toma
+        // CONFIG_LOCK y después BACKUP_LOCK, así que no hay inversión de locks.
+        // El lock de config se mantiene solo lo que dura la lectura/escritura.
+        let skipped_today = {
+            let _config_guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            load_config(app).backup_skip_date.as_deref() == Some(date.as_str())
+        };
         if skipped_today && !force {
             skipped = Some("Has borrado las copias de hoy; se reanudará mañana.".to_string());
         } else {
-            if cfg.backup_skip_date.is_some() {
-                cfg.backup_skip_date = None;
-                save_config(app, &cfg)?;
+            {
+                let _config_guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let mut cfg = load_config(app);
+                if cfg.backup_skip_date.is_some() {
+                    cfg.backup_skip_date = None;
+                    save_config(app, &cfg)?;
+                }
             }
 
             match location {
@@ -1836,6 +2029,16 @@ pub fn run_daily_backup(app: &AppHandle, force: bool) -> Result<BackupRunResult,
                             Some("La carpeta omega está vacía; no hay nada que copiar.".to_string());
                     } else {
                         let day = root.join(BACKUP_DIR).join(&device).join(&date);
+                        // `device` y `date` ya están validados, pero ningún
+                        // borrado debe salir de `longlife` si eso cambia.
+                        let backup_bases =
+                            [root.join(BACKUP_DIR), root.join(LEGACY_BACKUP_DIR)];
+                        if !backup_bases
+                            .iter()
+                            .any(|base| path_starts_with(&day, base))
+                        {
+                            return Err("La ruta de la copia no es válida.".to_string());
+                        }
                         // Una copia completa pero con menos archivos que los del
                         // manifiesto está dañada (sincronización a medias, borrado
                         // externo…): se rehace en vez de darla por buena.
@@ -2041,9 +2244,13 @@ pub fn delete_backups(app: &AppHandle) -> Result<BackupStatus, String> {
         }
 
         // No recrear inmediatamente la copia de hoy por el automatismo diario.
-        let mut cfg = load_config(app);
-        cfg.backup_skip_date = Some(today());
-        save_config(app, &cfg)?;
+        // CONFIG_LOCK interno de BACKUP_LOCK, como en `run_daily_backup`.
+        {
+            let _config_guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cfg = load_config(app);
+            cfg.backup_skip_date = Some(today());
+            save_config(app, &cfg)?;
+        }
     }
 
     // Fuera del lock: listar copias en SAF es caro y no debe bloquear escrituras.
@@ -3445,5 +3652,144 @@ mod tests {
             vec!["present".into(), "missing".into(), "missing".into(), "other".into()],
         );
         assert_eq!(planned, vec!["missing", "other"]);
+    }
+
+    #[test]
+    fn device_ids_reject_paths_and_accept_uuids() {
+        assert!(validate_device_id(&uuid::Uuid::new_v4().to_string()).is_ok());
+        assert!(validate_device_id("device-a").is_ok());
+        assert!(validate_device_id("").is_err());
+        assert!(validate_device_id("/etc/passwd").is_err(), "absolute id");
+        assert!(validate_device_id("../../fuera").is_err(), "traversal id");
+        assert!(validate_device_id(&format!("x{}", "a".repeat(128))).is_err());
+    }
+
+    #[test]
+    fn backup_paths_must_stay_under_longlife() {
+        let root = Path::new("/vault");
+        let day = root.join(BACKUP_DIR).join("device-a").join("2026-11-28");
+        assert!(path_starts_with(&day, &root.join(BACKUP_DIR)));
+        assert!(!path_starts_with(&day, &root.join(LEGACY_BACKUP_DIR)));
+        assert!(!path_starts_with(&root.join("otra").join("copia"), &root.join(BACKUP_DIR)));
+        assert!(!path_starts_with(
+            &root.join(BACKUP_DIR).join("..").join("secret"),
+            &root.join(BACKUP_DIR)
+        ));
+        assert!(
+            !path_starts_with(&root.join(BACKUP_DIR), &root.join(BACKUP_DIR).join("device-a")),
+            "la base en sí no cuenta como copia"
+        );
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn local_vault_paths_are_validated() {
+        assert!(validate_local_vault_path(Path::new("/home/user/boveda")).is_ok());
+        assert!(validate_local_vault_path(Path::new("../fuera")).is_err());
+        assert!(validate_local_vault_path(Path::new("/a/../b")).is_err());
+        assert!(validate_local_vault_path(Path::new("   ")).is_err());
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            assert!(validate_local_vault_path(Path::new(OsStr::from_bytes(b"/tmp/\xff"))).is_err());
+        }
+    }
+
+    #[test]
+    fn oversized_event_payload_is_rejected_before_writing() {
+        assert!(validate_event_payload_size(b"{}").is_ok());
+        let error =
+            validate_event_payload_size(&vec![0u8; MAX_LOCAL_EVENT_BYTES as usize + 1]).unwrap_err();
+        assert!(error.contains("demasiado grande"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_rejects_symlinked_events_dir_and_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("write-symlink");
+        let event = sample_event("symlink-event");
+        let payload = serde_json::to_vec(&event).unwrap();
+        let device_dir = root.join(DATA_DIR).join(DEVICES_DIR).join("device-a");
+        fs::create_dir_all(&device_dir).unwrap();
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+
+        symlink(&outside, device_dir.join(EVENTS_DIR)).unwrap();
+        let error = write_local_event(&root, &event, "symlink-event.json", &payload).unwrap_err();
+        assert!(error.contains("enlace simbólico"), "{error}");
+        assert!(fs::read_dir(&outside).unwrap().next().is_none());
+
+        fs::remove_file(device_dir.join(EVENTS_DIR)).unwrap();
+        let events_dir = device_dir.join(EVENTS_DIR);
+        fs::create_dir_all(&events_dir).unwrap();
+        symlink(
+            &outside.join("target.json"),
+            events_dir.join("symlink-event.json"),
+        )
+        .unwrap();
+        let error = write_local_event(&root, &event, "symlink-event.json", &payload).unwrap_err();
+        assert!(error.contains("enlace simbólico"), "{error}");
+        assert!(!outside.join("target.json").exists());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saf_roots_reject_file_uris_and_bad_permissions() {
+        assert!(parse_saf_root("file:///sdcard/Boveda").is_err());
+        assert!(parse_saf_root(r#"{"uri":"file:///sdcard"}"#).is_err());
+        assert!(
+            parse_saf_root(r#"{"uri":"content://ok","documentTopTreeUri":"file:///sdcard"}"#)
+                .is_err()
+        );
+        assert!(parse_saf_root(r#"{"topTreeUri":"file:///sdcard"}"#).is_err());
+        let root = parse_saf_root(
+            r#"{"uri":"content://ok","documentTopTreeUri":"content://tree"}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(root.document_top_tree_uri.as_deref(), Some("content://tree"));
+        assert!(
+            parse_saf_root(r#"{"uri":"content://ok","documentTopTreeUri":null}"#)
+                .unwrap()
+                .is_some(),
+            "un permiso ausente sigue siendo compatible"
+        );
+    }
+
+    #[test]
+    fn snapshot_ids_only_accept_safe_segments() {
+        let uuid = uuid::Uuid::new_v4().to_string();
+        assert!(is_uuid_like_device_id(&uuid));
+        assert!(!is_uuid_like_device_id("device-a"));
+        assert!(is_snapshot_id_segment(&uuid));
+        assert!(is_snapshot_id_segment("2026-10-28"));
+        assert!(is_snapshot_id_segment("device-a"), "id heredado");
+        assert!(is_snapshot_id_segment("restored-device-a"), "prefijo heredado");
+        for bad in [".", "..", "a\\b", "a/b", "", "espacio raro", "..%2Fetc"] {
+            assert!(!is_snapshot_id_segment(bad), "{bad}");
+        }
+        assert!(!is_snapshot_id_segment(&"a".repeat(129)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_snapshot_dir_rejects_symlinked_dirs() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("snapshot-symlink");
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let device_dir = root.join(BACKUP_DIR).join("device-a");
+        fs::create_dir_all(&device_dir).unwrap();
+
+        symlink(&outside, device_dir.join("2026-10-28")).unwrap();
+        assert!(resolve_snapshot_dir(&root, "device-a/2026-10-28").is_err());
+        assert!(resolve_snapshot_dir(&root, "../device-a/2026-10-28").is_err());
+
+        let _ = fs::remove_dir_all(root);
     }
 }

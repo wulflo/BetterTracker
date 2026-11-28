@@ -27,8 +27,41 @@ pub fn app_info() -> AppInfo {
     }
 }
 
+/// Parsea un SemVer estricto `major.minor.patch` (con `v` inicial opcional).
+/// Rechaza pre-release, metadatos de build, componentes no numéricos y
+/// desbordamientos. Se usa para enlazar la versión anunciada con la firmada.
+pub fn parse_semver_strict(value: &str) -> Option<(u64, u64, u64)> {
+    let core = value.strip_prefix('v').unwrap_or(value);
+    if !core.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// Comparación SemVer estricta para usos de seguridad. Devuelve -1/0/1 o un
+/// error cuando alguna de las versiones no es `major.minor.patch` estricto.
+pub fn compare_versions_strict(a: &str, b: &str) -> Result<i8, String> {
+    let a = parse_semver_strict(a).ok_or_else(|| format!("Versión no válida: {a}"))?;
+    let b = parse_semver_strict(b).ok_or_else(|| format!("Versión no válida: {b}"))?;
+    Ok(if a < b {
+        -1
+    } else if a > b {
+        1
+    } else {
+        0
+    })
+}
+
 /// Minimal SemVer comparison (major.minor.patch). Returns -1/0/1.
-/// Used by the signature check and the update manifest comparison; never string compare.
+/// Usado por llamadores no relacionados con la seguridad que toleran
+/// sufijos de revisión (`1.2.3-1`). Nunca compara cadenas directamente.
 pub fn compare_versions(a: &str, b: &str) -> i8 {
     let parse = |s: &str| -> (u64, u64, u64) {
         let core = s.split('-').next().unwrap_or(s).split('+').next().unwrap_or(s);
@@ -145,6 +178,41 @@ mod tests {
         assert!(compare_versions("0.1.0", "0.2.0") < 0);
         // revision suffixes ignored
         assert_eq!(compare_versions("1.2.3-1", "1.2.3"), 0);
+    }
+
+    #[test]
+    fn parses_only_strict_semver() {
+        assert_eq!(parse_semver_strict("1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_semver_strict("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_semver_strict("0.0.0"), Some((0, 0, 0)));
+        for invalid in [
+            "",
+            "v",
+            "1",
+            "1.2",
+            "1.2.3.4",
+            "1.2.x",
+            "1.2.-3",
+            "1.2.+3",
+            "1.2.3-rc1",
+            "1.2.3+build",
+            "v 1.2.3",
+            "V1.2.3",
+            "+1.2.3",
+            "1.2.3\n",
+            "18446744073709551616.0.0",
+        ] {
+            assert_eq!(parse_semver_strict(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn compares_strict_versions() {
+        assert_eq!(compare_versions_strict("1.2.3", "v1.2.3").unwrap(), 0);
+        assert_eq!(compare_versions_strict("1.2.3", "1.2.4").unwrap(), -1);
+        assert_eq!(compare_versions_strict("2.0.0", "1.9.9").unwrap(), 1);
+        assert!(compare_versions_strict("1.2.3-rc1", "1.2.3").is_err());
+        assert!(compare_versions_strict("1.2.3", "banana").is_err());
     }
 
     #[test]

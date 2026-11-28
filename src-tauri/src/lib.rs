@@ -1,6 +1,9 @@
 use std::thread;
 use std::time::Duration;
-use tauri::Manager;
+use tauri::{
+    plugin::{Builder as PluginBuilder, TauriPlugin},
+    Manager, Runtime, Url,
+};
 
 pub mod barcode;
 pub mod commands;
@@ -24,6 +27,7 @@ pub fn run() {
     }
 
     let mut builder = builder
+        .plugin(navigation_allowlist_plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(commands::UpdateState::default());
@@ -88,6 +92,28 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
+/// Solo se permiten navegaciones de documento al origen de la propia app:
+/// `tauri://localhost` en escritorio, `http(s)://tauri.localhost` en móvil y
+/// `http://localhost:1420` mientras arranca Vite en desarrollo.
+/// Se compara esquema, host y (cuando procede) puerto para no aceptar dominios
+/// que solo se parecen al origen legítimo.
+fn is_allowed_navigation(url: &Url) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) => url.port().is_none(),
+        ("http" | "https", Some("tauri.localhost")) => url.port().is_none(),
+        ("http", Some("localhost")) => url.port() == Some(1420),
+        _ => false,
+    }
+}
+
+/// `tauri::Builder` no ofrece `on_navigation` para las ventanas declaradas en
+/// `tauri.conf.json`; el hook del plugin se aplica a todos los webviews.
+fn navigation_allowlist_plugin<R: Runtime>() -> TauriPlugin<R> {
+    PluginBuilder::<R>::new("navigation-allowlist")
+        .on_navigation(|_webview, url| is_allowed_navigation(url))
+        .build()
+}
+
 /// Enfoca la ventana ya abierta cuando se intenta lanzar una segunda instancia.
 #[cfg(not(target_os = "android"))]
 fn single_instance_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
@@ -123,4 +149,40 @@ fn single_instance_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> 
             }
         })
         .build()
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::is_allowed_navigation;
+    use tauri::Url;
+
+    #[test]
+    fn allows_app_and_dev_origins() {
+        for raw in [
+            "tauri://localhost/",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/",
+            "http://localhost:1420/",
+        ] {
+            let url = Url::parse(raw).expect(raw);
+            assert!(is_allowed_navigation(&url), "{raw} debería permitirse");
+        }
+    }
+
+    #[test]
+    fn rejects_external_and_lookalike_origins() {
+        for raw in [
+            "https://example.com/",
+            "http://localhost/",
+            "http://localhost:1421/",
+            "http://localhost:1420@evil.test/",
+            "tauri://localhost.evil.test/",
+            "http://tauri.localhost:8080/",
+            "data:text/html,<h1>hola</h1>",
+            "file:///etc/passwd",
+        ] {
+            let url = Url::parse(raw).expect(raw);
+            assert!(!is_allowed_navigation(&url), "{raw} debería denegarse");
+        }
+    }
 }

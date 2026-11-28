@@ -23,14 +23,30 @@ function mockDeviceId(): string {
   return id;
 }
 
+/** Comprueba la forma mínima de un evento leído de `localStorage` (modo navegador). */
+export function isValidVaultEvent(value: unknown): value is VaultEvent {
+  if (typeof value !== 'object' || value === null) return false;
+  const event = value as Record<string, unknown>;
+  return typeof event.id === 'string' && event.id.length > 0
+    && typeof event.device_id === 'string'
+    && typeof event.kind === 'string' && event.kind.length > 0
+    && typeof event.timestamp === 'string' && Number.isFinite(Date.parse(event.timestamp))
+    && typeof event.payload === 'object' && event.payload !== null;
+}
+
 function mockEvents(): VaultEvent[] {
   const raw = localStorage.getItem(MOCK_EVENTS_KEY);
   if (!raw) return [];
   try {
-    return JSON.parse(raw) as VaultEvent[];
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.every(isValidVaultEvent)) return parsed;
   } catch {
-    return [];
+    // JSON corrupto: se descarta igual que un array con eventos inválidos.
   }
+  // No dejamos en localStorage datos que la UI no puede consumir: en el
+  // siguiente arranque se reconstruiría el mismo estado inválido.
+  localStorage.removeItem(MOCK_EVENTS_KEY);
+  return [];
 }
 
 function saveMockEvents(events: VaultEvent[]): void {

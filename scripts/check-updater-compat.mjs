@@ -24,6 +24,11 @@ const REQUIRED_PLATFORMS = [
 ];
 const OLD_CLIENT_SIGNATURE = /^[A-Za-z0-9+/=\s]+$/;
 const SHA256_HEX = /^[a-f0-9]{64}$/;
+// Los clientes que descargan a Descargas (.deb/.rpm) exigen que la firma
+// lleve la versión firmada en el trusted comment: sin ella no hay forma de
+// impedir que un manifest manipulado empareje un número de versión nuevo con
+// un artefacto antiguo firmado legítimamente.
+const SIGNED_VERSION = /version:\s*\d+\.\d+\.\d+/;
 
 let manifest;
 try {
@@ -66,16 +71,34 @@ if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
       }
     }
 
-    const android = platforms['android-aarch64'];
-    if (android) {
-      if (typeof android.url !== 'string' || !android.url.startsWith(REPO_PREFIX)) {
-        error('/platforms/android-aarch64/url: no pertenece a las releases oficiales');
+    // Formato propio de descarga manual: el cliente valida estos tres campos
+    // antes de bajar. Si falta uno, el usuario ve «no se encontró la versión».
+    const MANUAL_DOWNLOAD_KEYS = ['linux-deb-x86_64', 'linux-rpm-x86_64', 'android-aarch64'];
+    for (const key of MANUAL_DOWNLOAD_KEYS) {
+      const entry = platforms[key];
+      if (!entry) continue;
+      if (typeof entry.url !== 'string' || !entry.url.startsWith(REPO_PREFIX)) {
+        error(`/platforms/${key}/url: no pertenece a las releases oficiales`);
       }
-      if (typeof android.sha256 !== 'string' || !SHA256_HEX.test(android.sha256)) {
-        error('/platforms/android-aarch64/sha256: se esperan 64 hexadecimales en minúsculas');
+      if (typeof entry.sha256 !== 'string' || !SHA256_HEX.test(entry.sha256)) {
+        error(`/platforms/${key}/sha256: se esperan 64 hexadecimales en minúsculas`);
       }
-      if (!Number.isSafeInteger(android.size) || android.size <= 0) {
-        error('/platforms/android-aarch64/size: tamaño positivo obligatorio');
+      if (!Number.isSafeInteger(entry.size) || entry.size <= 0) {
+        error(`/platforms/${key}/size: tamaño positivo obligatorio`);
+      }
+    }
+
+    // Un .deb/.rpm sin versión firmada se rechaza en Rust. Detectarlo aquí
+    // evita publicar una release que ningún cliente nuevo podría instalar.
+    for (const key of ['linux-deb-x86_64', 'linux-rpm-x86_64']) {
+      const entry = platforms[key];
+      if (!entry || typeof entry.signature !== 'string') continue;
+      const decoded = Buffer.from(entry.signature.trim(), 'base64').toString('utf8');
+      if (!decoded.includes('trusted comment:') || !SIGNED_VERSION.test(decoded)) {
+        error(
+          `/platforms/${key}/signature: la firma no incluye version: en el trusted comment. ` +
+            'El cliente la exige; regenera la release con el CLI actual.',
+        );
       }
     }
   }

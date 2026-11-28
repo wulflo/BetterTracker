@@ -19,30 +19,42 @@ const RELEASE_PREFIX: &str = "https://github.com/wulflo/BetterTracker/releases/"
 /// `plugins.updater.pubkey` de `tauri.conf.json` (base64 de `minisign.pub`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const UPDATER_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAzNzg0OTE2MEI1MUVCNDYKUldSRzYxRUxGa2w0QTZmQnJLVkJ2M3RpMlRtN2hDUU1HbGZ5c2o2WDhnTVhBV2d6Y3NOeGdrMW8K";
-/// Primera versión que exige firma minisign también para `.deb`/`.rpm`. Las
-/// releases anteriores sin firma se aceptan con el SHA-256 y un aviso.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const SIGNED_LINUX_PACKAGES_FROM: &str = "0.9.10";
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const MAX_APK_BYTES: u64 = 180 * 1024 * 1024;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const MAX_PACKAGE_BYTES: u64 = 300 * 1024 * 1024;
+/// Cota del manifiesto `latest.json`: basta con unos pocos KB y evita que una
+/// respuesta enorme agote la memoria del dispositivo.
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_UPDATE_REDIRECTS: usize = 10;
 
-/// Última ruta descargada y verificada por el actualizador. `open_update_file`
-/// solo puede abrir exactamente esa ruta, de modo que el webview no pueda
-/// pedir que se ejecute un archivo arbitrario del disco.
+/// Último instalador descargado y verificado por el actualizador. Se guarda
+/// también su SHA-256 para recomprobarlo justo antes de abrirlo (evita que el
+/// archivo se sustituya entre la verificación y el uso).
+#[derive(Clone)]
+struct DownloadedInstaller {
+    path: PathBuf,
+    sha256: String,
+}
+
+/// `open_update_file` solo puede abrir exactamente esa ruta, de modo que el
+/// webview no pueda pedir que se ejecute un archivo arbitrario del disco.
 #[derive(Default)]
 pub struct UpdateState {
-    last_download: Mutex<Option<PathBuf>>,
+    last_download: Mutex<Option<DownloadedInstaller>>,
 }
 
 impl UpdateState {
-    fn remember(&self, path: &Path) {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn remember(&self, path: &Path, sha256: &str) {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        *self.last_download.lock().unwrap_or_else(|e| e.into_inner()) = Some(canonical);
+        *self.last_download.lock().unwrap_or_else(|e| e.into_inner()) = Some(DownloadedInstaller {
+            path: canonical,
+            sha256: sha256.to_ascii_lowercase(),
+        });
     }
 
-    fn last_download(&self) -> Option<PathBuf> {
+    fn last_download(&self) -> Option<DownloadedInstaller> {
         self.last_download
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -50,8 +62,52 @@ impl UpdateState {
     }
 }
 
+/// Solo se siguen redirecciones HTTPS a GitHub o a sus CDN de releases. La
+/// comparación es por host exacto: `github.com.evil.com` no está permitido.
+fn allowed_update_redirect_host(host: &str) -> bool {
+    const ALLOWED_HOSTS: [&str; 4] = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    ];
+    let host = host.trim();
+    if ALLOWED_HOSTS.contains(&host) {
+        return true;
+    }
+    // Se acepta también la URL oficial completa (por ejemplo en tests y en
+    // llamadores que todavía pasan una URL en lugar del host).
+    if let Some(rest) = host.strip_prefix("https://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        let host_only = authority.split(':').next().unwrap_or("");
+        let path = &rest[authority.len()..];
+        return host_only == "github.com"
+            && path.starts_with("/wulflo/BetterTracker/releases/");
+    }
+    false
+}
+
 fn update_client() -> Result<reqwest::Client, String> {
+    let redirects = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > MAX_UPDATE_REDIRECTS {
+            return attempt.error("Demasiadas redirecciones al buscar la actualización.".to_string());
+        }
+        let url = attempt.url();
+        let host_allowed = url
+            .host_str()
+            .map(allowed_update_redirect_host)
+            .unwrap_or(false);
+        if url.scheme() == "https" && host_allowed {
+            attempt.follow()
+        } else {
+            attempt.error(
+                "La redirección de la actualización apunta a un servidor no permitido.".to_string(),
+            )
+        }
+    });
     reqwest::Client::builder()
+        .https_only(true)
+        .redirect(redirects)
         .timeout(Duration::from_secs(45))
         .user_agent(concat!(
             "BetterTracker/",
@@ -79,6 +135,27 @@ fn validate_sha256(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Calcula el SHA-256 de un archivo en streaming y lo devuelve en hexadecimal
+/// minúsculo. Se usa justo antes de abrir el instalador para detectar cambios
+/// en el archivo desde su verificación.
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+fn file_digest(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| format!("No se pudo leer el instalador para verificarlo: {error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer)
+            .map_err(|error| format!("No se pudo leer el instalador para verificarlo: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 fn decode_base64_text(value: &str, label: &str) -> Result<String, String> {
     let bytes = BASE64
         .decode(value.trim())
@@ -89,12 +166,14 @@ fn decode_base64_text(value: &str, label: &str) -> Result<String, String> {
 fn signed_version(trusted_comment: &str) -> Option<&str> {
     trusted_comment
         .split('\t')
-        .find_map(|field| field.strip_prefix("version:"))
+        .find_map(|field| field.strip_prefix("version:").map(str::trim))
+        .filter(|value| !value.is_empty())
 }
 
 /// Verifica la firma minisign del paquete con la misma clave pública que usa
 /// el updater de Tauri. Se hace en streaming para no cargar en memoria un
 /// `.deb`/`.rpm` de hasta 300 MB.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn verify_package_signature(
     path: &Path,
     signature_b64: &str,
@@ -103,11 +182,33 @@ fn verify_package_signature(
     verify_package_signature_with_key(path, signature_b64, announced_version, UPDATER_PUBKEY_B64)
 }
 
+/// Camino público: exige que la firma lleve una versión en su trusted comment.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn verify_package_signature_with_key(
     path: &Path,
     signature_b64: &str,
     announced_version: &str,
     public_key_b64: &str,
+) -> Result<(), String> {
+    verify_package_signature_inner(
+        path,
+        signature_b64,
+        announced_version,
+        public_key_b64,
+        true,
+    )
+}
+
+/// `require_signed_version = false` solo existe para poder verificar el vector
+/// de prueba público de `minisign-verify`, cuyo trusted comment no incluye
+/// `version:`. El código de producción siempre usa `true`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn verify_package_signature_inner(
+    path: &Path,
+    signature_b64: &str,
+    announced_version: &str,
+    public_key_b64: &str,
+    require_signed_version: bool,
 ) -> Result<(), String> {
     use minisign_verify::{PublicKey, Signature};
     use std::io::Read;
@@ -149,12 +250,24 @@ fn verify_package_signature_with_key(
         Err(error) => return Err(format!("La firma del paquete no es válida: {error}")),
     }
 
-    if let Some(signed) = signed_version(signature.trusted_comment()) {
-        if version::compare_versions(signed, announced_version) != 0 {
-            return Err(format!(
-                "La firma corresponde a la versión {signed}, no a la {announced_version} anunciada."
-            ));
+    match signed_version(signature.trusted_comment()) {
+        Some(signed) => {
+            if version::compare_versions_strict(signed, announced_version)
+                .map_err(|error| format!("La versión firmada no es válida: {error}"))?
+                != 0
+            {
+                return Err(format!(
+                    "La firma corresponde a la versión {signed}, no a la {announced_version} anunciada."
+                ));
+            }
         }
+        None if require_signed_version => {
+            return Err(
+                "La firma del paquete no incluye la versión firmada (`version:`); se rechaza."
+                    .into(),
+            );
+        }
+        None => {}
     }
     Ok(())
 }
@@ -169,7 +282,7 @@ pub async fn fetch_update_manifest() -> Result<Value, String> {
         "{UPDATE_MANIFEST_URL}?bt={}",
         chrono::Utc::now().timestamp_millis()
     );
-    let response = client
+    let mut response = client
         .get(url)
         .header(reqwest::header::CACHE_CONTROL, "no-cache, no-store, max-age=0")
         .header(reqwest::header::PRAGMA, "no-cache")
@@ -182,9 +295,21 @@ pub async fn fetch_update_manifest() -> Result<Value, String> {
             response.status()
         ));
     }
-    response
-        .json::<Value>()
+    // Lectura acotada: nunca se confía en `Content-Length` ni en el tamaño del
+    // cuerpo. El JSON se devuelve sin tocar para que el frontend detecte la
+    // versión exactamente como hasta ahora.
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
+        .map_err(|error| format!("No se pudo leer el manifiesto de actualizaciones: {error}"))?
+    {
+        if body.len() as u64 + chunk.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err("El manifiesto de actualizaciones es demasiado grande.".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice::<Value>(&body)
         .map_err(|error| format!("El manifiesto de actualizaciones no es JSON válido: {error}"))
 }
 
@@ -249,8 +374,14 @@ async fn stream_to_file(
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("No se pudo preparar la carpeta de descargas: {error}"))?;
     }
-    let mut file = std::fs::File::create(path)
-        .map_err(|error| format!("No se pudo crear el archivo de actualización: {error}"))?;
+    // `create_new` nunca sigue ni trunca un archivo o enlace simbólico previo.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            format!("No se pudo crear el archivo de actualización (ya existe o es un enlace): {error}")
+        })?;
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let total = expected_size.or(header_size);
@@ -259,7 +390,10 @@ async fn stream_to_file(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| format!("La descarga se interrumpió: {error}"))?
+        .map_err(|error| {
+            let _ = std::fs::remove_file(path);
+            format!("La descarga se interrumpió: {error}")
+        })?
     {
         downloaded += chunk.len() as u64;
         if downloaded > max_bytes {
@@ -267,16 +401,20 @@ async fn stream_to_file(
             return Err("El archivo de actualización supera el tamaño máximo permitido.".into());
         }
         hasher.update(&chunk);
-        file.write_all(&chunk)
-            .map_err(|error| format!("No se pudo escribir la actualización: {error}"))?;
+        file.write_all(&chunk).map_err(|error| {
+            let _ = std::fs::remove_file(path);
+            format!("No se pudo escribir la actualización: {error}")
+        })?;
         if downloaded.saturating_sub(reported) >= 512 * 1024 || total == Some(downloaded) {
             on_progress(downloaded, total);
             reported = downloaded;
         }
     }
     on_progress(downloaded, total);
-    file.flush()
-        .map_err(|error| format!("No se pudo cerrar la actualización: {error}"))?;
+    file.flush().map_err(|error| {
+        let _ = std::fs::remove_file(path);
+        format!("No se pudo cerrar la actualización: {error}")
+    })?;
     drop(file);
 
     if let Some(size) = expected_size.or(header_size) {
@@ -326,6 +464,17 @@ fn safe_version(value: &str) -> String {
     } else {
         cleaned
     }
+}
+
+/// Nombre único por descarga: mantiene la versión saneada y la extensión, pero
+/// añade un UUID para no reutilizar nunca un archivo existente ni un enlace.
+fn unique_installer_name(version: &str, extension: &str) -> String {
+    let stamp = chrono::Utc::now().timestamp();
+    format!(
+        "BetterTracker-{}-{stamp}-{}.{extension}",
+        safe_version(version),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 /// Intenta primero una ruta absoluta conocida y, si no existe, el nombre para
@@ -428,6 +577,9 @@ pub async fn download_and_install_linux_package(
     size: Option<u64>,
     version: String,
 ) -> Result<String, String> {
+    if version::parse_semver_strict(&version).is_none() {
+        return Err("La versión anunciada no es válida; se esperaba major.minor.patch.".into());
+    }
     #[cfg(target_os = "linux")]
     {
         let extension = extension_from_url(&url)?;
@@ -439,11 +591,7 @@ pub async fn download_and_install_linux_package(
             .download_dir()
             .or_else(|_| app.path().home_dir())
             .map_err(|error| format!("No se pudo resolver la carpeta de Descargas: {error}"))?;
-        let stamp = chrono::Utc::now().timestamp();
-        let file_name = format!(
-            "BetterTracker-{}-{stamp}.{extension}",
-            safe_version(&version)
-        );
+        let file_name = unique_installer_name(&version, extension);
         let path = downloads.join(file_name);
         let progress_app = app.clone();
         let mut on_progress = move |downloaded: u64, total: Option<u64>| {
@@ -459,28 +607,28 @@ pub async fn download_and_install_linux_package(
         )
         .await?;
 
-        match signature.as_deref().filter(|value| !value.trim().is_empty()) {
-            Some(signature) => {
-                if let Err(error) = verify_package_signature(&path, signature, &version) {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(error);
-                }
-            }
-            None => {
-                if version::compare_versions(&version, SIGNED_LINUX_PACKAGES_FROM) >= 0 {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(
-                        "La release no publica una firma minisign para este paquete; no se abrirá el instalador."
-                            .into(),
-                    );
-                }
-                eprintln!(
-                    "Aviso: la release {version} es anterior a {SIGNED_LINUX_PACKAGES_FROM} y no incluye firma; se acepta solo la comprobación SHA-256."
-                );
-            }
+        let signature = signature
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                let _ = std::fs::remove_file(&path);
+                "La release no publica una firma minisign para este paquete; no se abrirá el instalador.".to_string()
+            })?;
+        if let Err(error) = verify_package_signature(&path, signature, &version) {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
         }
 
-        state.remember(&path);
+        // Verify-then-use: el archivo puede haberse sustituido entre la firma y
+        // la apertura. Recomputamos el SHA-256 publicado justo antes de abrir.
+        let digest = file_digest(&path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&path);
+        })?;
+        if digest != sha256.to_ascii_lowercase() {
+            let _ = std::fs::remove_file(&path);
+            return Err("El paquete cambió después de verificarlo; no se abrirá.".into());
+        }
+        state.remember(&path, &digest);
         open_with_system(&path)?;
         Ok(path.to_string_lossy().to_string())
     }
@@ -499,7 +647,10 @@ pub fn open_update_file(state: tauri::State<'_, UpdateState>, path: String) -> R
     let expected = state
         .last_download()
         .ok_or_else(|| "No hay ningún instalador descargado por la app.".to_string())?;
-    let canonical = validate_update_file_path(&path, &expected)?;
+    let canonical = validate_update_file_path(&path, &expected.path)?;
+    if file_digest(&canonical)? != expected.sha256 {
+        return Err("El instalador cambió después de descargarlo; no se abrirá.".into());
+    }
     open_with_system(&canonical)
 }
 
@@ -552,6 +703,9 @@ pub async fn download_android_apk(
     size: Option<u64>,
     version: String,
 ) -> Result<String, String> {
+    if version::parse_semver_strict(&version).is_none() {
+        return Err("La versión anunciada no es válida; se esperaba major.minor.patch.".into());
+    }
     #[cfg(target_os = "android")]
     {
         let extension = extension_from_url(&url)?;
@@ -562,8 +716,7 @@ pub async fn download_android_apk(
             .path()
             .app_cache_dir()
             .map_err(|error| format!("No se pudo resolver la caché de la app: {error}"))?;
-        let stamp = chrono::Utc::now().timestamp();
-        let temp_name = format!("BetterTracker-{}-{stamp}.apk", safe_version(&version));
+        let temp_name = unique_installer_name(&version, "apk");
         let temp_path = cache_dir.join(&temp_name);
         let progress_app = app.clone();
         let mut on_progress = move |downloaded: u64, total: Option<u64>| {
@@ -913,21 +1066,96 @@ mod tests {
 
         let public_key_b64 = BASE64.encode(PUBLIC_KEY);
         let signature_b64 = BASE64.encode(SIGNATURE);
-        assert!(
+        // El vector público no lleva `version:` en el trusted comment, así que
+        // se comprueba solo la criptografía con el helper interno.
+        assert!(verify_package_signature_inner(
+            &file,
+            &signature_b64,
+            "1.2.3",
+            &public_key_b64,
+            false
+        )
+        .is_ok());
+        // El camino de producción debe rechazar esa misma firma.
+        let missing_version =
             verify_package_signature_with_key(&file, &signature_b64, "1.2.3", &public_key_b64)
-                .is_ok()
-        );
+                .unwrap_err();
+        assert!(missing_version.contains("versión firmada"), "{missing_version}");
 
         std::fs::write(&file, b"tampered").unwrap();
-        assert!(
-            verify_package_signature_with_key(&file, &signature_b64, "1.2.3", &public_key_b64)
-                .is_err()
-        );
-        assert!(
-            verify_package_signature_with_key(&file, "not-base64!", "1.2.3", &public_key_b64)
-                .is_err()
-        );
+        assert!(verify_package_signature_inner(
+            &file,
+            &signature_b64,
+            "1.2.3",
+            &public_key_b64,
+            false
+        )
+        .is_err());
+        assert!(verify_package_signature_inner(
+            &file,
+            "not-base64!",
+            "1.2.3",
+            &public_key_b64,
+            false
+        )
+        .is_err());
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reads_signed_version_from_trusted_comment() {
+        assert_eq!(signed_version("timestamp:1\tversion:1.2.3\tprehashed"), Some("1.2.3"));
+        assert_eq!(signed_version("timestamp:1\tversion: v1.2.3\tprehashed"), Some("v1.2.3"));
+        assert_eq!(signed_version("timestamp:1\tfile:test"), None);
+        assert_eq!(signed_version("timestamp:1\tversion:\tprehashed"), None);
+    }
+
+    #[test]
+    fn allows_only_github_release_redirect_hosts() {
+        for host in [
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+            "https://github.com/wulflo/BetterTracker/releases/latest/download/x.deb",
+        ] {
+            assert!(allowed_update_redirect_host(host), "{host}");
+        }
+        for host in [
+            "evil.com",
+            "github.com.evil.com",
+            "http://github.com/wulflo/BetterTracker/releases/download/x.deb",
+            "",
+        ] {
+            assert!(!allowed_update_redirect_host(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn computes_lowercase_sha256_of_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "better-tracker-digest-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("data.bin");
+        std::fs::write(&file, b"test").unwrap();
+        assert_eq!(
+            file_digest(&file).unwrap(),
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        );
+        assert!(file_digest(&dir.join("missing.bin")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn generates_unique_installer_names() {
+        let first = unique_installer_name("1.2.3", "deb");
+        let second = unique_installer_name("1.2.3", "deb");
+        assert_ne!(first, second);
+        assert!(first.starts_with("BetterTracker-1.2.3-"));
+        assert!(first.ends_with(".deb"));
+        assert!(!first.contains('/') && !first.contains('\\'));
     }
 }

@@ -3,7 +3,7 @@
 > **Índice técnico detallado de Better Tracker (Better Fitness Tracker).**
 >
 > Versión del código indexada: **0.10.7** (`VERSION`, `package.json`, `src-tauri/tauri.conf.json`, `VAULT_SCHEMA_VERSION = 1`).
-> Fecha del índice: **2026-11-27**.
+> Fecha del índice: **2026-11-28** (sincronizado tras el endurecimiento de seguridad del updater, la bóveda y el buscador).
 >
 > Este documento **no modifica ni describe cambios en el código**: es solo un mapa de referencia.
 > Responde a la pregunta _«¿dónde está la pieza que hace que funcione cada cosa?»_.
@@ -125,8 +125,9 @@
    muestra la pantalla hero con «Seleccionar bóveda» (`625-646`) y un campo opcional «Tu nombre», guardado como `profile.saved` (`App.tsx:310-330`).
 5. Si hay bóveda: `refresh()` (`129-168`) llama a `list_events()`, guarda el contador en
    `bt.event-count:<vault>` y detecta regresiones externas de la bóveda.
-6. Red de seguridad en Rust: `lib.rs:49-65` muestra `main` a los 10 s aunque el frontend no
-   haya llamado a `frontend_ready`.
+6. Red de seguridad en Rust: `lib.rs:54-68` muestra `main` a los 10 s aunque el frontend no
+   haya llamado a `frontend_ready`. Un plugin `navigation-allowlist` (`lib.rs:95-115`) restringe
+   las navegaciones del webview al origen de la app y al dev URL.
 
 ### 1.4 Modos de app
 
@@ -146,6 +147,8 @@
 - `WindowChrome.tsx` implementa los controles y tiradores de redimensionado con
   `getCurrentWindow()` (solo desktop); `frontend_ready` o el watchdog hacen la transición.
 - CSP (`tauri.conf.json:42`): `connect-src 'none'`; **toda la red sale de Rust**, nunca del webview.
+  `style-src 'self'` (sin `unsafe-inline`; el CSS de la splash está en `public/splash.css`) y
+  `app.security.freezePrototype: true` (`tauri.conf.json:43`).
 
 ### 1.6 Frontera TypeScript ↔ Rust: `invoke` ↔ comando
 
@@ -194,8 +197,10 @@ APIs de Tauri **sin `invoke`**: `getCurrentWindow()` (`WindowChrome.tsx`), `getV
 `latest.json` de GitHub → comparación `isNewerVersion` (`419`). Según plataforma:
 plugin nativo (AppImage/Windows), `download_and_install_linux_package` (`.deb`/`.rpm` con
 SHA-256 + minisign) o `download_android_apk` (SHA-256 y publicación en Descargas).
-El progreso llega como evento `update-progress`; la ruta del instalador queda guardada en
-`UpdateState` y solo esa ruta puede abrirse (`validate_update_file_path`, `commands.rs:506`).
+El progreso llega como evento `update-progress`; `UpdateState` guarda la ruta **y su SHA-256**
+(`commands.rs:35-63`) y solo esa ruta puede abrirse (`validate_update_file_path`, `commands.rs:657`),
+recomprobando el digest justo antes de abrir. Desde esta versión `.deb`/`.rpm` exigen firma
+minisign con `version:` en el trusted comment, y el manifiesto se lee con tope de 1 MiB.
 
 ---
 
@@ -210,7 +215,7 @@ El progreso llega como evento `update-progress`; la ruta del instalador queda gu
 | `theme.tsx` | 140 | Modo/acento y `applyTheme()`. |
 | `i18n.tsx` | 97 | Diccionarios ES/EN y helpers de formato. |
 | `types.ts` | 281 | Todos los tipos del dominio. |
-| `vault.ts` | 372 | Frontera TS↔Rust de la bóveda; mocks en navegador. |
+| `vault.ts` | 388 | Frontera TS↔Rust de la bóveda; mocks en navegador con guardia `isValidVaultEvent`. |
 | `metrics.ts` | 2323 | Reductores, energía, composición, nutrición, series. |
 | `bodyRange.ts` | 1376 | Rangos seguros y proyección corporal (Monte Carlo). |
 | `foodDb.ts` | 937 | 521 alimentos, unidades, búsqueda y GTIN. |
@@ -227,7 +232,7 @@ El progreso llega como evento `update-progress`; la ruta del instalador queda gu
 | `links.ts` | 42 | URLs oficiales, apertura segura y validación de vídeos. |
 | `inputGuard.ts` | 59 | Solo pegado de texto plano; anti-drop/contexto. |
 | `errors.ts` | 37 | Normalización de errores de Tauri. |
-| `PanelView.tsx` | 924 | Alimentación: Ingesta, Agua y Recetas. |
+| `PanelView.tsx` | 926 | Alimentación: Ingesta, Agua y Recetas; filtro de alérgenos con `Object.hasOwn`. |
 | `TrainingView.tsx` | 1791 | Biblioteca (con descripciones/vídeos), rutinas, plan, sesión, calendario y progreso. |
 | `HistoryView.tsx` | 737 | Historial de entrenamiento y nutrición. |
 | `BodyView.tsx` | 824 | Medidas, composición y proyección. |
@@ -250,22 +255,23 @@ El progreso llega como evento `update-progress`; la ruta del instalador queda gu
 | `data/barcodeCatalog.json` | 1 (614 KB) | 11.232 tuplas `[código, nombre, categoría, país]`. |
 | `data/barcodeCatalogMeta.json` | 139 | Metadatos, recuentos y 16 plantillas de macros. |
 | `data/foodNames.en.ts` | 502 | Nombres de alimentos en inglés. |
-| `*.test.ts` (10 archivos) | — | Tests unitarios de dominio (§9). |
+| `vault.test.ts` | 59 | Tests del guardia de eventos mock y limpieza de `bt.mock.events` corrupto. |
+| `*.test.ts` (11 archivos) | — | Tests unitarios de dominio (§9). |
 
 ### 2.2 Backend — `src-tauri/`
 
 | Archivo | Líneas | Responsabilidad |
 | :--- | ---: | :--- |
-| `src/lib.rs` | 126 | Builder, plugins, 19 comandos, instancia única, watchdog. |
+| `src/lib.rs` | 188 | Builder, plugins, allowlist de navegación, 19 comandos, instancia única, watchdog. |
 | `src/main.rs` | 229 | `--version`, ajustes de WebKitGTK en Linux y `run()`. |
-| `src/commands.rs` | 933 | 14 comandos: info, splash, enlaces, eventos y actualizaciones. |
-| `src/vault.rs` | 3449 | 7 comandos: configuración, bóveda, índice de eventos, fingerprint y copias `longlife`. |
-| `src/barcode.rs` | 977 | `lookup_barcode` y `search_foods_remote` contra Open Food Facts. En **Windows** manda Search-a-licious con `nutriments` en la misma respuesta (una petición por búsqueda), `OFF_SEARCH_ENDPOINTS` queda en 2 hosts legacy de respaldo, con presupuesto de 8 búsquedas/minuto, backoff 30–600 s y timeout por petición; en Linux/Android se conservan los 3 endpoints originales sin cambios. |
+| `src/commands.rs` | 1161 | 14 comandos: info, splash, enlaces, eventos y actualizaciones (manifiesto acotado, redirect allowlist, verificación verify-then-use). |
+| `src/vault.rs` | 3795 | 7 comandos: configuración, bóveda, índice de eventos, fingerprint y copias `longlife` (device_id validado, anti-symlinks, límites de escritura). |
+| `src/barcode.rs` | 1144 | `lookup_barcode` y `search_foods_remote` contra Open Food Facts, con lecturas de cuerpo acotadas (1 MiB errores / 8 MiB JSON) y cadenas remotas limitadas. En **Windows** manda Search-a-licious con `nutriments` en la misma respuesta (una petición por búsqueda), `OFF_SEARCH_ENDPOINTS` queda en 2 hosts legacy de respaldo, con presupuesto de 8 búsquedas/minuto, backoff 30–600 s y timeout por petición; en Linux/Android se conservan los 3 endpoints originales sin cambios. |
 | `src/manifest.rs` | 68 | Parser estricto del `release-manifest.json` (opt-in, no usado en runtime). |
-| `src/version.rs` | 154 | Versión embebida, `AppInfo`, `compare_versions`, formato de instalación. |
+| `src/version.rs` | 222 | Versión embebida, `AppInfo`, `compare_versions`, `parse_semver_strict`/`compare_versions_strict`, formato de instalación. |
 | `build.rs` | ~70 | Inyecta `VERSION`, commit, fecha y `VAULT_SCHEMA_VERSION`. |
 | `Cargo.toml` | ~70 | Crate `better-tracker`, features `updater`/`microsoft-store`. |
-| `tauri.conf.json` | 69 | Config base: ventanas, CSP, bundle (`publisher: wulflo`), updater. |
+| `tauri.conf.json` | 71 | Config base: ventanas, CSP (`style-src 'self'`), `freezePrototype`, bundle (`publisher: wulflo`), updater con `requireSignedVersion`. |
 | `tauri.linux.conf.json` | 5 | Targets `deb`, `rpm`, `appimage`. |
 | `tauri.windows.conf.json` | 11 | Targets `nsis`, `msi`; `installMode: currentUser`. |
 | `tauri.store.conf.json` | 17 | Sin updater; solo capability `main`. |
@@ -327,10 +333,10 @@ Los tipos derivados viven en sus módulos: `TrainingSummary`/`MacroResult`/`Ener
 
 | Ruta | Contenido |
 | :--- | :--- |
-| `<app_data_dir>/config.json` | `Config` (101-111): `vault_path`, `vault_label`, `device_id` (UUID v4), `backup_skip_date`. Permisos 0700/0600 en Unix. |
-| `<app_data_dir>/events-index.json` | Índice derivado con magic `BTI1`, versión 1 y ruta de bóveda; guarda id/mtime/tamaño/eventos por archivo. Se descarta y reconstruye si está corrupto, es de otra bóveda o supera 128 MiB (`vault.rs:64-70,852-899`). |
-| `<app_data_dir>/events-index.delta.jsonl` | Journal append-only de lo nuevo; se compacta cada 256 registros y se vacía al guardar el índice (`vault.rs:797-840,1102-1107`). |
-| `<vault>/omega/devices/<device>/events/<id>.json` | **Un archivo por evento**: `{id, device_id, timestamp, kind, payload}` (struct 50-57). Escritura atómica vía temporal + `rename`. |
+| `<app_data_dir>/config.json` | `Config` (101-111): `vault_path`, `vault_label`, `device_id` (UUID v4), `backup_skip_date`. Permisos 0700/0600 en Unix. `device_id()` valida el valor leído y regenera un UUID si es inválido; `current_location()` rechaza rutas con `..`. |
+| `<app_data_dir>/events-index.json` | Índice derivado con magic `BTI1`, versión 1 y ruta de bóveda; guarda id/mtime/tamaño/eventos por archivo. Se descarta y reconstruye si está corrupto, es de otra bóveda o supera 128 MiB (`vault.rs:64-70,1000-1050`). Se publica con permisos 0600. |
+| `<app_data_dir>/events-index.delta.jsonl` | Journal append-only de lo nuevo; se compacta cada 256 registros y se vacía al guardar el índice (`vault.rs:920-970,1100-1115`). El append y el truncate comparten `INDEX_LOCK`; el archivo se crea con 0600. |
+| `<vault>/omega/devices/<device>/events/<id>.json` | **Un archivo por evento**: `{id, device_id, timestamp, kind, payload}` (struct 50-57). Escritura atómica vía temporal + `rename` con `create_new`; la ruta de escritura rechaza symlinks y el payload >8 MiB se rechaza antes de escribir. |
 | `omega/devices/<device>/events.jsonl` | Formato heredado NDJSON; se sigue leyendo (631-650). |
 | `omega/devices/restored-<...>/events.jsonl` | Eventos importados de una copia; nunca sobrescriben los actuales. |
 | `<vault>/longlife/<device>/<YYYY-MM-DD>/` | Copia diaria con `snapshot.json` (manifiesto) y `.backup-complete`. En escritorio conserva además el árbol `omega`; **en Android no**: un solo NDJSON por copia evita 3-4 llamadas SAF por evento. |
@@ -352,15 +358,19 @@ cuando nada cambió.
 `omega/devices/`, `Longlife` → `longlife`, `events.jsonl` → un `.json` por evento y dos
 formatos de `FsUri` de Android SAF (`parse_saf_root`, auxiliar puro probado en
 escritorio; `saf_uri_from_root` solo lo adapta al plugin). En Android se valida además
-el permiso persistido y una raíz que no sea SAF da error explícito en vez de caer en
-`std::fs`. `config.json` se escribe con temporal + `rename`. El número de esquema
+el permiso persistido (fallo cerrado si el plugin falla) y una raíz que no sea SAF da error
+explícito en vez de caer en `std::fs`: `file://` se rechaza y `documentTopTreeUri` debe ser
+`content://`. `config.json` se escribe con temporal + `rename`. El número de esquema
 se inyecta en compilación desde `VAULT_SCHEMA_VERSION` (= 1) y se expone en `AppInfo`.
 
 ### 3.4 Copias `longlife` y restauración
 
 - `vault_backup_status` (1758) lista copias; `vault_run_backup` (1799) crea la de hoy
   (o la rehace si está dañada/obsoleta); `vault_restore_snapshot` (~1905) importa solo los
-  ids ausentes; `vault_delete_backups` (2007) borra y fija `backup_skip_date`.
+  ids ausentes; `vault_delete_backups` (2007) borra y fija `backup_skip_date`. Antes de borrar
+  o crear `day` se comprueba por componentes que sigue dentro de `longlife`/`Longlife`;
+  los ids de copia solo admiten UUID/fecha/segmentos seguros y se rechazan directorios symlink.
+  Las escrituras de config en copias usan `CONFIG_LOCK` dentro de `BACKUP_LOCK`.
 - `count_dir` (1397) excluye `snapshot.json`, `.backup-complete` **y**
   `snapshot-events.jsonl`: si el índice se contara como dato, una copia recién creada
   aparecía como «Dañada» (`2` archivos frente a `1` del manifiesto).
@@ -553,7 +563,7 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 
 | Servicio | Archivo | Rol |
 | :--- | :--- | :--- |
-| Bóveda TS | `vault.ts` | `isTauri` 13, `VaultInfo` 40, `getVaultInfo` 92, `selectVault` 100, backups 118-153, `getDeviceId` 152, `vaultFingerprint` 158, `listEvents` 163, `appendEvent` 176, `getAppInfo` 187, `lookupBarcode` 205, `searchFoodsRemote` 221, `newEvent` 356, `clearMockData` 366. |
+| Bóveda TS | `vault.ts` | `isTauri` 13, `isValidVaultEvent` 27, `mockEvents` 37, `VaultInfo` 40, `getVaultInfo` 92, `selectVault` 100, backups 118-153, `getDeviceId` 152, `vaultFingerprint` 158, `listEvents` 163, `appendEvent` 176, `getAppInfo` 187, `lookupBarcode` 205, `searchFoodsRemote` 221, `newEvent` 356, `clearMockData` 366. |
 | Actualizaciones | `updater.ts` | `UPDATE_MANIFEST_URL` 22, `watchUpdateProgress` 75, `checkForUpdate` 161, `installUpdate` 207, `isNewerVersion` 419; oculta el panel en Snap/Flatpak/Store. |
 | Enlaces | `links.ts` (42) | `REPOSITORY_URL` 4, `openExternal` 12, `isExerciseVideoUrl` 35 (HTTPS; usa `open_external` en Tauri). |
 | Guardia de entrada | `inputGuard.ts` | `installInputGuard` 17: solo texto plano al pegar, bloqueo de drop/contexto. |
@@ -578,41 +588,51 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 
 | Comando | Definición | Dominio |
 | :--- | :--- | :--- |
-| `get_app_info` | `commands.rs:743` | Único comando de versión (`AppInfo`); se eliminaron 4 alias. |
-| `frontend_ready` | `commands.rs:748` | Splash → main. |
-| `open_external` | `commands.rs:695` | Repositorio + vídeos de ejercicios (whitelist). |
-| `lookup_barcode` / `search_foods_remote` | `barcode.rs:211/422` | Open Food Facts por código o palabras clave (Search-a-licious de 1 petición con macros + 2 hosts de respaldo en Windows; 3 en el resto). |
-| `get_device_id` | `commands.rs:759` | UUID persistido. |
-| `list_events` / `append_event` | `commands.rs:771/778` | Bóveda (`spawn_blocking`). |
-| `fetch_update_manifest` | `commands.rs:166` | `latest.json`. |
-| `download_and_install_linux_package` | `commands.rs:422` | `.deb`/`.rpm` + SHA-256 + minisign. |
-| `open_update_file` | `commands.rs:498` | Solo la última ruta descargada. |
-| `download_android_apk` | `commands.rs:548` | APK → Descargas. |
-| `select_vault` / `get_vault_info` | `vault.rs:469/506` | Selección de bóveda (SAF/diálogo). |
-| `vault_backup_status` / `vault_run_backup` / `vault_restore_snapshot` / `vault_delete_backups` | `vault.rs:1752/1789/1898/2007` | Copias `longlife`. |
-| `vault_fingerprint` | `commands.rs:764` | Huella barata de la bóveda para saltar `list_events`. |
+| `get_app_info` | `commands.rs:896` | Único comando de versión (`AppInfo`); se eliminaron 4 alias. |
+| `frontend_ready` | `commands.rs:901` | Splash → main. |
+| `open_external` | `commands.rs:849` | Repositorio + vídeos de ejercicios (whitelist). |
+| `lookup_barcode` / `search_foods_remote` | `barcode.rs:292/533` | Open Food Facts por código o palabras clave (Search-a-licious de 1 petición con macros + 2 hosts de respaldo en Windows; 3 en el resto). |
+| `get_device_id` | `commands.rs:912` | UUID persistido (validado al leer config). |
+| `list_events` / `append_event` | `commands.rs:924/931` | Bóveda (`spawn_blocking`). |
+| `fetch_update_manifest` | `commands.rs:279` | `latest.json`, leído con tope de 1 MiB. |
+| `download_and_install_linux_package` | `commands.rs:571` | `.deb`/`.rpm` + SHA-256 + minisign con versión firmada; nombre único y re-verificación antes de abrir. |
+| `open_update_file` | `commands.rs:646` | Solo la última ruta descargada, con digest recomprobado. |
+| `download_android_apk` | `commands.rs:699` | APK → Descargas. |
+| `select_vault` / `get_vault_info` | `vault.rs:563/600` | Selección de bóveda (SAF/diálogo). |
+| `vault_backup_status` / `vault_run_backup` / `vault_restore_snapshot` / `vault_delete_backups` | `vault.rs:1936/1973/2101/2210` | Copias `longlife`. |
+| `vault_fingerprint` | `commands.rs:917` | Huella barata de la bóveda para saltar `list_events`. |
 
 ### 8.3 Seguridad y actualizaciones (`commands.rs`)
 
-- Whitelist: `validate_release_url` 65, `validate_sha256` 75, `validate_external_url` 703
+- Whitelist: `validate_release_url` 121, `validate_sha256` 131, `validate_external_url` 854
   (repositorio `github.com/wulflo/BetterTracker`, `/releases`, `/blob/main/PRIVACY_POLICY.md`
   y hosts de vídeo permitidos: YouTube/youtu.be/Vimeo, solo HTTPS y sin `..`).
-- Descarga: `stream_to_file` 212-296 con límite de tamaño, hash SHA-256 progresivo y eventos
-  `update-progress` cada 512 KB.
-- Firma: `verify_package_signature_with_key` 106-160 con `minisign-verify` en bloques de 1 MiB;
-  desde `0.9.10` (`SIGNED_LINUX_PACKAGES_FROM`, 22) se exige firma en `.deb`/`.rpm`.
-- `UpdateState` 34-51 guarda la última ruta verificada; `validate_update_file_path` 506-542
-  exige ruta absoluta, sin `ParentDir`, extensión de instalador y coincidencia exacta.
-- Endpoints: `UPDATE_MANIFEST_URL` 15 y la pubkey de `tauri.conf.json:66` son la misma clave.
+- Descarga: `stream_to_file` 337-434 con límite de tamaño, `create_new` (nunca sigue symlinks),
+  hash SHA-256 progresivo y eventos `update-progress` cada 512 KB. Nombres únicos con UUID
+  (`unique_installer_name`, 471).
+- Firma: `verify_package_signature_inner` 206-273 con `minisign-verify` en bloques de 1 MiB;
+  **toda** `.deb`/`.rpm` exige firma y la versión del trusted comment debe coincidir con la
+  anunciada (`parse_semver_strict`, `version.rs:33`). Ya no existe el camino «SHA-256 sin firma».
+- Manifiesto: `fetch_update_manifest` 279-314 lee como máximo 1 MiB y devuelve el JSON sin
+  transformar, para que la detección de versión del frontend siga igual. `update_client` 90-119
+  solo sigue redirects HTTPS a GitHub y sus CDN (`allowed_update_redirect_host`, 67).
+- `UpdateState` 35-63 guarda ruta **y SHA-256**; `validate_update_file_path` 657-693 exige ruta
+  absoluta, sin `ParentDir`, extensión de instalador y coincidencia exacta; `open_update_file`
+  (646) y la apertura inmediata recomputan el digest antes de abrir (verify-then-use).
+- Endpoints: `UPDATE_MANIFEST_URL` 15 y la pubkey de `tauri.conf.json:66` son la misma clave;
+  `plugins.updater.requireSignedVersion = true` (67) aplica la misma garantía al updater nativo.
 
 ### 8.4 `barcode.rs`, `manifest.rs` y `version.rs`
 
-- `lookup_barcode` 211: normaliza, prueba variantes UPC/EAN/GTIN (`barcode_variants` 566),
-  timeout 12 s, User-Agent `BetterTracker/<versión>`. `product_for_barcode` 633 normaliza
+- `lookup_barcode` 292: normaliza, prueba variantes UPC/EAN/GTIN (`barcode_variants` 660),
+  timeout 12 s, User-Agent `BetterTracker/<versión>`. `product_for_barcode` 739 normaliza
   nombre, macros por 100 g y categoría; rechaza productos sin macros. Sin caché en Rust:
   el frontend guarda el resultado como `food.saved`. El endpoint por código (`api/v2/product`)
   sigue funcionando aunque la búsqueda por palabras clave esté saturada.
-- `http_client_no_proxy` 190 (solo Windows): segundo cliente con `.no_proxy()`. El
+- `http_client_no_proxy` 273 (solo Windows): segundo cliente con `.no_proxy()`. Ambos clientes
+  usan `.https_only(true)`; los cuerpos se leen con tope (`read_bounded_body`, 165: 1 MiB en
+  errores, 8 MiB en JSON) y `<title>` se extrae sin duplicar el cuerpo (`ascii_find`, 228).
+  El
   normal usa `auto_sys_proxy = true` (reqwest 0.12.28), así que en Windows la salida
   depende del proxy del sistema; `search_foods_remote` hace una pasada con ese
   cliente y otra directa, y se queda con la primera que responda. La feature
@@ -657,7 +677,8 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 - `manifest.rs`: `parse_manifest` con `deny_unknown_fields`, `select_asset` 35, `is_newer` 47.
   Es opt-in: hoy no se llama desde ningún comando.
 - `version.rs`: `VERSION`/`COMMIT`/`BUILD_DATE` por `env!`, `VAULT_SCHEMA_VERSION` por
-  `include!`; `app_info` 20, `compare_versions` 32 (tuplas u64), `detect_install_format` 53.
+  `include!`; `app_info` 20, `compare_versions` 32, `parse_semver_strict` 33 y
+  `compare_versions_strict` 50 (rechazan sufijos y desbordamiento), `detect_install_format` 77.
 
 ### 8.5 Features, capabilities y publisher
 
@@ -665,6 +686,9 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
   `reqwest 0.12` con `rustls-tls-webpki-roots` (evita el panic JNI de 0.13 en Android).
 - `capabilities/`: `main.json` (core + ventana), `mobile.json` (solo core), `updater.json`
   (updater + process, excluida en Store). La splash no tiene permisos.
+- `lib.rs:95-115`: plugin `navigation-allowlist` (`on_navigation` a nivel de plugin, no de
+  `Builder`): solo `tauri://localhost`, `http(s)://tauri.localhost` y `http://localhost:1420`.
+  `tauri.conf.json:43` activa `freezePrototype`.
 - **Autor/publicador:** `bundle.publisher = "wulflo"` y `copyright` en `tauri.conf.json`,
   `authors = ["wulflo"]` en `Cargo.toml` (Maintainer de `.deb` y Manufacturer de MSI),
   `MS_STORE_PUBLISHER_DISPLAY_NAME = 'wulflo'` en `store-msix.yml` y en
@@ -674,7 +698,7 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 
 ## 9. Pruebas, benchmarks y verificación
 
-### 9.1 Vitest (`npm test`, 9 archivos, 92 casos)
+### 9.1 Vitest (`npm test`, 11 archivos, 121 casos)
 
 | Archivo | Casos | Cubre |
 | :--- | ---: | :--- |
@@ -686,14 +710,15 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 | `recipes.test.ts` | 4 | Macros coherentes y ranking de recomendaciones. |
 | `barcodeCatalog.test.ts` | 4 | Catálogo AR/PE/MX y variantes GTIN-14. |
 | `meals.test.ts` | 2 | Caducidad y borrado del borrador diario. |
-| `updater.test.ts` | 5 | Comparación semántica de versiones y mensaje MSIX. |
+| `updater.test.ts` | 9 | Comparación semántica de versiones, mensaje MSIX y regresión con el `latest.json` publicado real (detección y firmas con `version:`). |
+| `vault.test.ts` | 4 | Guardia de eventos mock y limpieza de datos corruptos en navegador. |
 
 ### 9.2 Playwright y Rust
 
 - `tests/visual/smoke.spec.ts`: un test que carga `/` y falla si hay errores de consola;
   `playwright.config.ts` levanta `npm run dev` en el puerto 1420.
-- Rust: 53 `#[test]` en `main.rs` (2), `manifest.rs` (2), `version.rs` (2), `barcode.rs` (12),
-  `commands.rs` (7) y `vault.rs` (28). CI ejecuta `cargo test`, `clippy -D warnings`,
+- Rust: 73 `#[test]` (71 en la lib, 1 ignorado; 2 en `main.rs`): `main.rs` (2), `lib.rs` (2), `manifest.rs` (2), `version.rs` (4),
+  `barcode.rs` (16), `commands.rs` (11) y `vault.rs` (36). CI ejecuta `cargo test`, `clippy -D warnings`,
   `cargo deny check` y `cargo audit`.
 - `src-tauri/examples/bench_vault.rs`: benchmark manual de serialización de 10.000 eventos.
 
@@ -723,8 +748,10 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
   `linux-x86_64`, `linux-deb-x86_64`, `linux-rpm-x86_64`, `windows-x86_64`, `android-aarch64`.
   `generate-release-manifest.mjs` genera el catálogo de auditoría validado contra
   `schemas/release-manifest.schema.json`. `check-updater-compat.mjs` comprueba
-  además que ninguna entrada tenga `signature` vacía (compatibilidad con clientes
-  Android antiguos); el workflow lo ejecuta antes de publicar.
+  que ninguna entrada tenga `signature` vacía (compatibilidad con clientes Android
+  antiguos), que `.deb`/`.rpm`/APK tengan URL oficial, SHA-256 y tamaño válidos, y que la
+  firma de `.deb`/`.rpm` incluya `version:` en el trusted comment (el cliente nuevo la exige).
+  Verificado contra el `latest.json` publicado de 0.10.7; el workflow lo ejecuta antes de publicar.
 
 ### 10.3 Empaquetado por plataforma
 
@@ -775,9 +802,9 @@ versiones y SHAs de actions; no tocan lógica de la app.
 | :--- | :--- |
 | Elegir bóveda | `[F] vault.ts selectVault` (100) → `[R] vault.rs select_vault` (469) → diálogo/SAF (+ nombre opcional) |
 | Cargar eventos al arrancar | `[F] App.tsx refresh` (129) → `vault.ts listEvents` (163) → `[R] commands.rs list_events` (771) |
-| Guardar un evento | `[F] vault.ts appendEvent` (176) → `[R] commands.rs append_event` (778) → `vault.rs write_local_event` (730) |
+| Guardar un evento | `[F] vault.ts appendEvent` (176) → `[R] commands.rs append_event` (931) → `vault.rs write_local_event` (850, anti-symlink + cap 8 MiB) |
 | Detectar borrado externo de eventos | `[F] App.tsx:148` (`bt.event-count:<vault>`) |
-| Copias diarias y restauración | `[F] App.tsx createBackup (350)/restoreCopy (431)` → `[R] vault.rs:1758-2050` |
+| Copias diarias y restauración | `[F] App.tsx createBackup (350)/restoreCopy (431)` → `[R] vault.rs:1936-2240` (ruta confinada a `longlife`, ids validados) |
 | Bóveda en navegador | `[F] vault.ts:9-36` (`bt.mock.*`), `clearMockData` 366 |
 | Versión/esquema mostrado en Ajustes | `[R] version.rs app_info` (20) → `[F] vault.ts getAppInfo` (187) |
 
@@ -817,7 +844,9 @@ versiones y SHAs de actions; no tocan lógica de la app.
 | Sin marco de ventana y redimensionado | `[F] components/WindowChrome.tsx:194/274` |
 | Tema claro/oscuro y 9 acentos | `[F] theme.tsx applyTheme` (56), `styles.css:1-493`, `public/theme-init.js` |
 | Idioma ES/EN | `[F] i18n.tsx t/tx` (40/48), `bt.lang` |
-| Actualizaciones | `[F] updater.ts:161/207` → `[R] commands.rs:165/421/547` → `latest.json` |
+| Actualizaciones | `[F] updater.ts:161/207` → `[R] commands.rs:279/571/699` → `latest.json` (manifiesto acotado, firma con versión obligatoria, descarga a Descargas) |
+| Seguridad del webview | `[R] lib.rs:95-115` allowlist de navegación + `[I] tauri.conf.json:42-43` CSP y `freezePrototype` |
+| Compatibilidad del updater | `[I] scripts/check-updater-compat.mjs`: valida 5 plataformas, `signature` no vacía y `version:` firmada en `.deb`/`.rpm` |
 | Build Store sin updater | `[I] package.json build:store`, `tauri.store.conf.json`, `store-msix.yml` |
 | Sincronización de versión | `[I] scripts/sync-version.mjs`, `VERSION` |
 | Publicación | `[I] release.yml` jobs `draft/build/build-android/publish` |

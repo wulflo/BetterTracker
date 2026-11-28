@@ -6,8 +6,11 @@
     var accent = localStorage.getItem('bt.accent');
     var scale = Number(localStorage.getItem('bt.font.scale'));
     var root = document.documentElement;
+    // Los mismos nueve identificadores que src/theme.tsx; un valor ajeno
+    // dejaría el documento sin variables de acento definidas.
+    var accents = ['violet', 'blue', 'teal', 'green', 'amber', 'orange', 'red', 'pink', 'indigo'];
     if (mode === 'light' || mode === 'dark') root.dataset.theme = mode;
-    if (accent) root.dataset.accent = accent;
+    if (accents.indexOf(accent) !== -1) root.dataset.accent = accent;
     if (scale === 1.1 || scale === 1.2 || scale === 1.3 || scale === 1.5) {
       root.style.setProperty('--font-scale', String(scale));
     }

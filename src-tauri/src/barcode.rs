@@ -42,6 +42,17 @@ const SEARCH_DEADLINE: Duration = Duration::from_secs(20);
 type SearchCacheEntry = (Instant, Vec<Value>);
 type SearchCache = HashMap<String, SearchCacheEntry>;
 
+/// Cuerpo máximo leído de una respuesta de error (solo interesan la cabecera
+/// `Server` y el `<title>`). Evita descargar páginas enteras controladas por un
+/// proxy o por el proveedor.
+const MAX_ERROR_BODY_BYTES: u64 = 1024 * 1024;
+/// Cuerpo máximo leído de una respuesta JSON (producto o búsqueda). Un hit con
+/// un nombre de varios MB no debe llegar a la caché, la bóveda ni el DOM.
+const MAX_JSON_BODY_BYTES: u64 = 8 * 1024 * 1024;
+/// Límites de los textos remotos que se conservan en el producto final.
+const MAX_NAME_CHARS: usize = 200;
+const MAX_LABEL_CHARS: usize = 100;
+
 /// Caché pequeña y con caducidad: evita repetir la misma búsqueda al teclear
 /// y crece como máximo hasta `SEARCH_CACHE_MAX` entradas.
 static SEARCH_CACHE: OnceLock<Mutex<SearchCache>> = OnceLock::new();
@@ -134,6 +145,60 @@ fn rate_limited_message(wait: u64) -> String {
     )
 }
 
+fn body_too_large(limit: u64) -> String {
+    format!("La respuesta de Open Food Facts es demasiado grande (más de {limit} bytes).")
+}
+
+/// Acumula un fragmento sin rebasar `limit`. Se prueba directamente en los
+/// tests, así que el límite queda cubierto sin depender de la red.
+fn append_body_chunk(body: &mut Vec<u8>, chunk: &[u8], limit: u64) -> Result<(), String> {
+    if body.len() as u64 + chunk.len() as u64 > limit {
+        return Err(body_too_large(limit));
+    }
+    body.extend_from_slice(chunk);
+    Ok(())
+}
+
+/// Lee el cuerpo en fragmentos con `chunk()`. `content_length()` sirve como
+/// atajo para rechazar respuestas ya anunciadas como gigantes, pero no basta:
+/// las respuestas `chunked` no traen longitud y deben acotarse al acumular.
+async fn read_bounded_body(response: reqwest::Response, limit: u64) -> Result<Vec<u8>, String> {
+    if let Some(length) = response.content_length() {
+        if length > limit {
+            return Err(body_too_large(limit));
+        }
+    }
+    let mut response = response;
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("No se pudo leer la respuesta de Open Food Facts: {e}"))?
+    {
+        append_body_chunk(&mut body, &chunk, limit)?;
+    }
+    Ok(body)
+}
+
+/// Sustituye a `response.text()` en las páginas de error: cuerpo acotado y
+/// decodificado con pérdida, igual que hacía reqwest.
+async fn read_bounded_text(response: reqwest::Response, limit: u64) -> Result<String, String> {
+    let body = read_bounded_body(response, limit).await?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Parsea el cuerpo ya acotado con el mismo mensaje de error de `json()`.
+fn parse_bounded_json(body: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice::<Value>(body)
+        .map_err(|e| format!("Respuesta inválida de Open Food Facts: {e}"))
+}
+
+/// Sustituye a `response.json()` en productos y búsquedas.
+async fn read_bounded_json(response: reqwest::Response, limit: u64) -> Result<Value, String> {
+    let body = read_bounded_body(response, limit).await?;
+    parse_bounded_json(&body)
+}
+
 /// Un 503 puede venir de Open Food Facts o de un proxy intermedio. La cabecera
 /// `Server` y el `<title>` de la página distinguen al emisor sin volcar HTML ni
 /// trazas al usuario; permite diagnosticar fallos que parecen iguales.
@@ -146,7 +211,9 @@ async fn status_detail(response: reqwest::Response) -> String {
         .chars()
         .take(60)
         .collect();
-    let body = response.text().await.unwrap_or_default();
+    let body = read_bounded_text(response, MAX_ERROR_BODY_BYTES)
+        .await
+        .unwrap_or_default();
     let title = html_title(&body);
     match (server.is_empty(), title.is_empty()) {
         (true, true) => String::new(),
@@ -156,15 +223,28 @@ async fn status_detail(response: reqwest::Response) -> String {
     }
 }
 
+/// Busca una etiqueta ASCII en bytes, comparando sin distinción de mayúsculas,
+/// sin construir una segunda copia en minúsculas de todo el cuerpo.
+fn ascii_find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window.iter().zip(needle).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+}
+
 fn html_title(body: &str) -> String {
-    let lower = body.to_ascii_lowercase();
-    let Some(start) = lower.find("<title>") else {
+    let bytes = body.as_bytes();
+    let Some(start) = ascii_find(bytes, b"<title>") else {
         return String::new();
     };
     let start = start + "<title>".len();
-    let Some(end) = lower.get(start..).and_then(|rest| rest.find("</title>")) else {
+    let Some(end) = ascii_find(&bytes[start..], b"</title>") else {
         return String::new();
     };
+    // `<title>` y `</title>` son ASCII: estos índices son límites de carácter
+    // válidos aunque el cuerpo tenga UTF-8 multibyte.
     body.get(start..start + end)
         .map(|title| title.trim().chars().take(80).collect())
         .unwrap_or_default()
@@ -190,6 +270,7 @@ const OFF_SEARCH_ALICIOUS: &str = "https://search.openfoodfacts.org/search";
 fn http_client_no_proxy() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(TIMEOUT)
+        .https_only(true)
         .no_proxy()
         .user_agent(concat!(
             "BetterTracker/",
@@ -239,6 +320,7 @@ pub async fn lookup_barcode(code: String) -> Result<Option<Value>, String> {
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(TIMEOUT)
+        .https_only(true)
         .user_agent(concat!(
             "BetterTracker/",
             env!("CARGO_PKG_VERSION"),
@@ -305,6 +387,32 @@ const ALICIOUS_FIELDS: &str = "code,product_name,product_name_es,generic_name,br
 #[cfg(any(windows, test))]
 const ALICIOUS_PAGE_SIZE: usize = 60;
 
+/// Recorta un campo de texto remoto sin cambiar su tipo (los valores no
+/// string, como un número inesperado, se dejan tal cual).
+#[cfg(any(windows, test))]
+fn cap_json_string(value: Value, max_chars: usize) -> Value {
+    match value {
+        Value::String(text) => Value::String(text.chars().take(max_chars).collect()),
+        other => other,
+    }
+}
+
+/// `categories` llega como array de etiquetas; se acota cada una para que un
+/// hit hostil no mantenga megabytes de texto en el `.join` ni en la caché.
+#[cfg(any(windows, test))]
+fn cap_categories(value: Option<&Value>) -> Value {
+    match value {
+        Some(Value::Array(items)) => Value::Array(
+            items
+                .iter()
+                .map(|item| cap_json_string(item.clone(), MAX_LABEL_CHARS))
+                .collect(),
+        ),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    }
+}
+
 /// Search-a-licious devuelve `brands` y `categories` como arrays de etiquetas
 /// (`xx:hacendado`, `en:rices`), no como el texto y `categories_tags` que
 /// espera `product_for_barcode`. Se normaliza a esa forma.
@@ -323,14 +431,14 @@ fn alicious_product(hit: &Value) -> Value {
     };
     json!({
         "code": hit.get("code").cloned().unwrap_or(Value::Null),
-        "product_name": hit.get("product_name").cloned().unwrap_or(Value::Null),
-        "product_name_es": hit.get("product_name_es").cloned().unwrap_or(Value::Null),
-        "generic_name": hit.get("generic_name").cloned().unwrap_or(Value::Null),
-        "brands": brands,
+        "product_name": cap_json_string(hit.get("product_name").cloned().unwrap_or(Value::Null), MAX_NAME_CHARS),
+        "product_name_es": cap_json_string(hit.get("product_name_es").cloned().unwrap_or(Value::Null), MAX_NAME_CHARS),
+        "generic_name": cap_json_string(hit.get("generic_name").cloned().unwrap_or(Value::Null), MAX_NAME_CHARS),
+        "brands": Value::String(brands.chars().take(MAX_LABEL_CHARS).collect()),
         "nutriments": hit.get("nutriments").cloned().unwrap_or(Value::Null),
-        "categories_tags": hit.get("categories").cloned().unwrap_or(Value::Null),
-        "quantity": hit.get("quantity").cloned().unwrap_or(Value::Null),
-        "serving_size": hit.get("serving_size").cloned().unwrap_or(Value::Null),
+        "categories_tags": cap_categories(hit.get("categories")),
+        "quantity": cap_json_string(hit.get("quantity").cloned().unwrap_or(Value::Null), MAX_LABEL_CHARS),
+        "serving_size": cap_json_string(hit.get("serving_size").cloned().unwrap_or(Value::Null), MAX_LABEL_CHARS),
     })
 }
 
@@ -387,7 +495,9 @@ async fn search_alicious(
         }
         return None;
     }
-    let payload: Value = response.json().await.ok()?;
+    // Igual que antes: un cuerpo inválido o desproporcionado se descarta y se
+    // prueba el siguiente endpoint, no es un error fatal para la búsqueda.
+    let payload: Value = read_bounded_json(response, MAX_JSON_BODY_BYTES).await.ok()?;
     let hits = payload.get("hits")?.as_array()?;
 
     let mut products = Vec::new();
@@ -515,14 +625,15 @@ pub async fn search_foods_remote(query: String) -> Result<Vec<Value>, String> {
                 let request = request.timeout(remaining);
                 match request.send().await {
                     Ok(response) if response.status().is_success() => {
-                        match response.json::<Value>().await {
+                        match read_bounded_json(response, MAX_JSON_BODY_BYTES).await {
                             Ok(value) => {
                                 payload = Some(value);
                                 break;
                             }
                             Err(error) => {
-                                last_error =
-                                    format!("Respuesta inválida de Open Food Facts: {error}");
+                                // El parseo ya añade el prefijo; un exceso de
+                                // bytes llega con su propio mensaje en español.
+                                last_error = error;
                             }
                         }
                     }
@@ -681,10 +792,7 @@ async fn fetch_product_with_timeout(
         return Err(format!("Open Food Facts respondió con estado {status}.{detail}"));
     }
 
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|e| format!("Respuesta inválida de Open Food Facts: {e}"))?;
+    let payload: Value = read_bounded_json(response, MAX_JSON_BODY_BYTES).await?;
 
     if payload.get("status").and_then(Value::as_i64) == Some(0) {
         return Ok(None);
@@ -699,18 +807,22 @@ fn product_for_barcode(product: &Value, barcode: &str) -> Option<Value> {
     let name = first_text(
         product,
         &["product_name_es", "product_name", "generic_name"],
+        MAX_NAME_CHARS,
     );
     let name = match name {
         Some(name) if !name.trim().is_empty() => name.trim().to_string(),
         _ => return None,
     };
-    let brand = first_text(product, &["brands"]).unwrap_or_default();
-    let display_name =
-        if brand.trim().is_empty() || name.to_lowercase().contains(&brand.to_lowercase()) {
-            name
-        } else {
-            format!("{name} ({brand})")
-        };
+    let brand = first_text(product, &["brands"], MAX_LABEL_CHARS).unwrap_or_default();
+    let display_name = {
+        let combined =
+            if brand.trim().is_empty() || name.to_lowercase().contains(&brand.to_lowercase()) {
+                name
+            } else {
+                format!("{name} ({brand})")
+            };
+        combined.chars().take(MAX_NAME_CHARS).collect::<String>()
+    };
 
     let nutriments = product.get("nutriments").unwrap_or(&Value::Null);
     let kcal = number(nutriments, &["energy-kcal_100g"])
@@ -728,8 +840,8 @@ fn product_for_barcode(product: &Value, barcode: &str) -> Option<Value> {
     }
 
     let category = category_for(product);
-    let quantity = first_text(product, &["quantity"]).unwrap_or_default();
-    let serving = first_text(product, &["serving_size"]).unwrap_or_default();
+    let quantity = first_text(product, &["quantity"], MAX_LABEL_CHARS).unwrap_or_default();
+    let serving = first_text(product, &["serving_size"], MAX_LABEL_CHARS).unwrap_or_default();
 
     Some(json!({
         "id": format!("off-{barcode}"),
@@ -751,12 +863,14 @@ fn product_for_barcode(product: &Value, barcode: &str) -> Option<Value> {
     }))
 }
 
-fn first_text(product: &Value, keys: &[&str]) -> Option<String> {
+/// Primer texto no vacío entre `keys`, recortado a `max_chars` caracteres para
+/// que un campo hostil no llene la caché, la bóveda o el DOM.
+fn first_text(product: &Value, keys: &[&str], max_chars: usize) -> Option<String> {
     for key in keys {
         if let Some(text) = product.get(*key).and_then(Value::as_str) {
             let trimmed = text.trim();
             if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+                return Some(trimmed.chars().take(max_chars).collect());
             }
         }
     }
@@ -894,6 +1008,58 @@ mod tests {
             "Page temporarily unavailable - Open Food Facts"
         );
         assert_eq!(html_title("<html><body>sin título</body></html>"), "");
+    }
+
+    #[test]
+    fn html_title_is_case_insensitive_and_truncates_at_80() {
+        assert_eq!(html_title("<HTML><TiTlE>  LECHE  </TITLE></html>"), "LECHE");
+        // Los índices son de bytes: los caracteres multibyte anteriores no
+        // deben desplazar el extracto.
+        assert_eq!(html_title("<html>ñ<body><title>café</title>"), "café");
+        let long = format!("<title>{}</title>", "a".repeat(120));
+        assert_eq!(html_title(&long), "a".repeat(80));
+        assert_eq!(html_title("<title>sin cierre"), "");
+    }
+
+    #[test]
+    fn bounded_body_accepts_small_chunks_and_rejects_oversized() {
+        let mut body = Vec::new();
+        append_body_chunk(&mut body, b"{\"ok\":", 16).unwrap();
+        append_body_chunk(&mut body, b"true}", 16).unwrap();
+        assert_eq!(body, b"{\"ok\":true}");
+
+        let mut body = Vec::new();
+        append_body_chunk(&mut body, &vec![b'x'; 4], 4).unwrap();
+        let error = append_body_chunk(&mut body, b"y", 4).unwrap_err();
+        assert!(error.contains("demasiado grande"), "{error}");
+        assert!(error.contains("4 bytes"), "{error}");
+        assert_eq!(body.len(), 4);
+    }
+
+    #[test]
+    fn bounded_json_parser_accepts_small_body_and_reports_invalid() {
+        let value = parse_bounded_json(br#"{"products":[]}"#).unwrap();
+        assert!(value["products"].as_array().unwrap().is_empty());
+        let error = parse_bounded_json(b"{").unwrap_err();
+        assert!(
+            error.contains("Respuesta inválida de Open Food Facts"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn remote_product_strings_are_capped() {
+        let product = json!({
+            "product_name": "n".repeat(400),
+            "brands": "b".repeat(200),
+            "quantity": "q".repeat(200),
+            "serving_size": "s".repeat(200),
+            "nutriments": { "energy-kcal_100g": 200 },
+        });
+        let parsed = product_for_barcode(&product, "012345678905").unwrap();
+        assert_eq!(parsed["name"].as_str().unwrap().chars().count(), 200);
+        assert_eq!(parsed["quantityLabel"].as_str().unwrap().chars().count(), 100);
+        assert_eq!(parsed["servingLabel"].as_str().unwrap().chars().count(), 100);
     }
 
     #[test]
