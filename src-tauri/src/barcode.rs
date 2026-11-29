@@ -1029,7 +1029,7 @@ mod tests {
         assert_eq!(body, b"{\"ok\":true}");
 
         let mut body = Vec::new();
-        append_body_chunk(&mut body, &vec![b'x'; 4], 4).unwrap();
+        append_body_chunk(&mut body, &[b'x'; 4], 4).unwrap();
         let error = append_body_chunk(&mut body, b"y", 4).unwrap_err();
         assert!(error.contains("demasiado grande"), "{error}");
         assert!(error.contains("4 bytes"), "{error}");

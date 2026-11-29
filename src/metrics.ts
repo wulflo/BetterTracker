@@ -48,9 +48,30 @@ export function daysBetween(a: string, b: string): number {
   return Math.round((parseISO(b).getTime() - parseISO(a).getTime()) / DAY_MS);
 }
 
+/**
+ * `Intl.DateTimeFormat` se crea una vez por idioma y forma. `toLocaleDateString`
+ * construye un formateador nuevo en cada llamada y era el coste dominante al
+ * etiquetar miles de puntos de las series (Perfil CPU: ~710 ms en Progreso).
+ */
+const DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
+function dateFormatter(lang: Lang, withYear: boolean): Intl.DateTimeFormat {
+  const key = `${lang}:${withYear ? 'year' : 'short'}`;
+  let formatter = DATE_FORMATTERS.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(
+      locale(lang),
+      withYear
+        ? { day: '2-digit', month: 'short', year: 'numeric' }
+        : { day: '2-digit', month: 'short' },
+    );
+    DATE_FORMATTERS.set(key, formatter);
+  }
+  return formatter;
+}
+
 export function formatShort(date: string, lang: Lang = 'es'): string {
-  const d = parseISO(date);
-  return d.toLocaleDateString(locale(lang), { day: '2-digit', month: 'short' });
+  return dateFormatter(lang, false).format(parseISO(date));
 }
 
 /**
@@ -58,12 +79,7 @@ export function formatShort(date: string, lang: Lang = 'es'): string {
  * en años distintos y una fecha sin año se vuelve ambigua.
  */
 export function formatProjectionDate(date: string, lang: Lang = 'es'): string {
-  const d = parseISO(date);
-  return d.toLocaleDateString(locale(lang), {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+  return dateFormatter(lang, true).format(parseISO(date));
 }
 
 export function monthLabel(d: Date, lang: Lang = 'es'): string {

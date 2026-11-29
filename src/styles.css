@@ -828,31 +828,12 @@ p {
   gap: 10px;
 }
 
-.vault-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 9px 11px;
-  border-radius: 12px;
-  background: rgba(var(--overlay-rgb), 0.035);
-  border: 1px solid var(--box-border);
-  color: var(--on-surface-variant);
-  font-size: var(--fs-label);
-}
-
 .status-dot {
   width: 8px;
   height: 8px;
   border-radius: 999px;
   background: var(--success);
   flex: none;
-}
-
-.vault-chip span:last-child {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .settings-btn {
@@ -917,7 +898,6 @@ p {
 /* En claro, la sidebar y la topbar son más oscuras y con más hue: el texto
    secundario necesita un tono propio para cumplir WCAG AA (≥4.5:1). */
 :root[data-theme='light'] .brand-text span,
-:root[data-theme='light'] .vault-chip,
 :root[data-theme='light'] .settings-btn,
 :root[data-theme='light'] .nav-item:not(.active),
 :root[data-theme='light'] .topbar .hint {
@@ -3923,13 +3903,6 @@ option {
     align-items: center;
   }
 
-  .vault-chip {
-    justify-content: center;
-    width: 100%;
-    padding: 9px 0;
-  }
-
-  .vault-chip-name,
   .sidebar-footer-label {
     display: none;
   }

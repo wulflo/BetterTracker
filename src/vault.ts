@@ -34,23 +34,41 @@ export function isValidVaultEvent(value: unknown): value is VaultEvent {
     && typeof event.payload === 'object' && event.payload !== null;
 }
 
+/**
+ * Caché del modo navegador. Sin ella, `appendEvent` hacía `JSON.parse` de toda
+ * la bóveda (~113 ms con 10 años de eventos) antes de reescribirla. Se guarda
+ * el texto leído: si otra pestaña cambia `localStorage`, el texto ya no coincide
+ * y se vuelve a validar, así que la caché nunca sirve datos obsoletos.
+ */
+let mockCache: { raw: string; events: VaultEvent[] } | null = null;
+
 function mockEvents(): VaultEvent[] {
   const raw = localStorage.getItem(MOCK_EVENTS_KEY);
-  if (!raw) return [];
+  if (!raw) {
+    mockCache = null;
+    return [];
+  }
+  if (mockCache?.raw === raw) return mockCache.events;
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.every(isValidVaultEvent)) return parsed;
+    if (Array.isArray(parsed) && parsed.every(isValidVaultEvent)) {
+      mockCache = { raw, events: parsed };
+      return parsed;
+    }
   } catch {
     // JSON corrupto: se descarta igual que un array con eventos inválidos.
   }
   // No dejamos en localStorage datos que la UI no puede consumir: en el
   // siguiente arranque se reconstruiría el mismo estado inválido.
   localStorage.removeItem(MOCK_EVENTS_KEY);
+  mockCache = null;
   return [];
 }
 
 function saveMockEvents(events: VaultEvent[]): void {
-  localStorage.setItem(MOCK_EVENTS_KEY, JSON.stringify(events));
+  const raw = JSON.stringify(events);
+  localStorage.setItem(MOCK_EVENTS_KEY, raw);
+  mockCache = { raw, events };
 }
 
 export interface VaultInfo {
@@ -380,6 +398,7 @@ export function newEvent(deviceId: string, kind: string, payload: any): VaultEve
 }
 
 export function clearMockData(): void {
+  mockCache = null;
   localStorage.removeItem(MOCK_EVENTS_KEY);
   localStorage.removeItem(MOCK_VAULT_KEY);
   localStorage.removeItem(MOCK_DEVICE_KEY);

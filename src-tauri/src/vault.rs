@@ -3726,7 +3726,7 @@ mod tests {
         let events_dir = device_dir.join(EVENTS_DIR);
         fs::create_dir_all(&events_dir).unwrap();
         symlink(
-            &outside.join("target.json"),
+            outside.join("target.json"),
             events_dir.join("symlink-event.json"),
         )
         .unwrap();

@@ -2,8 +2,14 @@
 
 > **Índice técnico detallado de Better Tracker (Better Fitness Tracker).**
 >
-> Versión del código indexada: **0.10.8** (`VERSION`, `package.json`, `src-tauri/tauri.conf.json`, `VAULT_SCHEMA_VERSION = 1`).
-> Fecha del índice: **2026-11-28** (sincronizado con la release 0.10.8: endurecimiento del updater, la bóveda y el buscador).
+> Versión del código indexada: **0.10.9** (`VERSION`, `package.json`, `src-tauri/tauri.conf.json`, `VAULT_SCHEMA_VERSION = 1`).
+> Fecha del índice: **2026-11-29** (sincronizado con la release 0.10.9). Mejoras y correcciones
+> indexadas: pie de Ajustes eliminado y «Cambiar bóveda» integrado en la pestaña `vault`;
+> About simplificado (creador en vez de esquema; sin commit ni privacidad); Apariencia sin
+> formato instalado ni recordatorio de barcode; Bóveda sin ruta/datos/app/device; sidebar-footer
+> solo con Ajustes; `Intl.DateTimeFormat` cacheado en `formatShort`/`formatProjectionDate`;
+> `mockCache` en `vault.ts` (append sin re-parsear toda la bóveda); dos avisos de `clippy` en
+> tests corregidos. Esquema de bóveda, manifiesto `latest.json` y claves de firma intactos.
 >
 > Este documento **no modifica ni describe cambios en el código**: es solo un mapa de referencia.
 > Responde a la pregunta _«¿dónde está la pieza que hace que funcione cada cosa?»_.
@@ -18,7 +24,7 @@
 
 | Notación | Significado |
 | :--- | :--- |
-| `ruta/archivo.tsx:123` | Archivo y línea aproximada donde empieza el símbolo. Las líneas son las de la versión 0.10.8 y pueden moverse con edits posteriores; el **nombre del símbolo** es el dato estable. |
+| `ruta/archivo.tsx:123` | Archivo y línea aproximada donde empieza el símbolo. Las líneas son las de la versión 0.10.9 y pueden moverse con edits posteriores; el **nombre del símbolo** es el dato estable. |
 | `símbolo()` | Función, componente o método exportado. |
 | `#[tauri::command]` | Función Rust expuesta al frontend mediante `invoke("nombre")`. |
 | `LNNN` | Número de línea dentro del archivo que se está describiendo. |
@@ -413,7 +419,7 @@ se inyecta en compilación desde `VAULT_SCHEMA_VERSION` (= 1) y se expone en `Ap
 
 | Área | Símbolos (L) |
 | :--- | :--- |
-| Fechas y formato | `DAY_MS` 25, `todayISO` 27, `parseISO` 34, `addDays` 39, `daysBetween` 45, `startOfWeek` 77, `weekKey` 84, `formatProjectionDate` 63 |
+| Fechas y formato | `DAY_MS` 25, `todayISO` 27, `parseISO` 34, `addDays` 39, `daysBetween` 45, `startOfWeek` 77, `weekKey` 84, `formatShort` 51 y `formatProjectionDate` 63 usan `Intl.DateTimeFormat` cacheados por idioma (`DATE_FORMATTERS`), no `toLocaleDateString` por punto |
 | Reductores | `visibleTrainingEvents` 329, `reduceExercises` 338, `reduceWorkouts` 352, `reduceSessions` 358, `reducePRs` 364, `reduceWeights` 370, `reduceMeasurements` 377, `reduceNutrition` 388, `reduceRoutines` 414, `reducePlans` 430, `reduceMesocycles` 440, `reduceReminders` 450 |
 | Preferencias por evento | `goalModeFromEvents` 102, `activityLevelFromEvents` 205, `trainingFrequencyFromEvents` 261, `averageStepsFromEvents` 243, `averageIntakeFromEvents` 273 |
 | Entrenamiento | `trainingSummary` 526, `estimateTraining` 669, `trainingAlerts` 733, `estimate1RM` 2160, `weeklySeries` 2177, `exerciseSeries` 2244 |
@@ -478,12 +484,20 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 - `View` 35 (`panel|training|history|body|wellness`), `NAV` 38 (panel, training, body, wellness, history), estado `view` 69.
 - Ajustes: `SettingsTab` 37, `SETTINGS_TABS` 40, estado `settingsTab` 81 (persistido en
   `localStorage["bt.settings.tab"]`), navegación por teclado `onSettingsTabKeyDown` 102,
-  barra de pestañas 668-705 y paneles 706-1046 (`appearance|vault|backups|updates|about`).
+  barra de pestañas 824-860 y paneles 862-1237 (`appearance|vault|backups|updates|about`).
 - Callbacks: `notify` 105 (toast), `refresh` 129, `chooseVault` 310, `createBackup` 350,
   `removeBackups` 410, `restoreCopy` 434, `seedSample` 553 (solo navegador).
 - Efectos: carga/refresh 177-249, backups 193/227/241-242, `unhandledrejection` → toast 300-305.
-- `PanelView` recibe `onNavigate` para «Ver todo» (1230/1307). Ajustes en 649-1057:
-  apariencia/idioma, bóveda, copias `longlife`, `UpdatePanel` (1003) y «Acerca de».
+- `PanelView` recibe `onNavigate` para «Ver todo» (1230/1307). Ajustes en 823-1243:
+  apariencia/idioma (sin formato instalado ni recordatorio de código de barras), bóveda (sin ruta,
+  datos de la app ni dispositivo), copias
+  `longlife`, `UpdatePanel` (1195) y «Acerca de» (versión,
+  build, creador Wulflo/Alonso, eventos y enlace al repositorio; ya no muestra esquema, commit
+  ni política de privacidad).
+  El panel `vault` incluye «Cambiar bóveda» como `btn-primary btn-sm` (990-995); Ajustes no
+  tiene `.modal-footer`: la «X» de la cabecera (819-821) cierra el diálogo.
+  La `.sidebar-footer` solo conserva el botón de Ajustes: se retiraron el chip de bóveda y el
+  enlace al repositorio.
 
 ### 5.2 Vistas
 
@@ -563,7 +577,7 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 
 | Servicio | Archivo | Rol |
 | :--- | :--- | :--- |
-| Bóveda TS | `vault.ts` | `isTauri` 13, `isValidVaultEvent` 27, `mockEvents` 37, `VaultInfo` 40, `getVaultInfo` 92, `selectVault` 100, backups 118-153, `getDeviceId` 152, `vaultFingerprint` 158, `listEvents` 163, `appendEvent` 176, `getAppInfo` 187, `lookupBarcode` 205, `searchFoodsRemote` 221, `newEvent` 356, `clearMockData` 366. |
+| Bóveda TS | `vault.ts` | `isTauri` 13, `isValidVaultEvent` 27, `mockCache` 37 (caché del mock por texto leído: evita `JSON.parse` de toda la bóveda en cada append; se invalida si cambia `localStorage`), `mockEvents` 49, `VaultInfo` 56, `getVaultInfo` 92, `selectVault` 100, backups 118-153, `getDeviceId` 152, `vaultFingerprint` 158, `listEvents` 163, `appendEvent` 176, `getAppInfo` 187, `lookupBarcode` 205, `searchFoodsRemote` 221, `newEvent` 356, `clearMockData` 366. |
 | Actualizaciones | `updater.ts` | `UPDATE_MANIFEST_URL` 22, `watchUpdateProgress` 75, `checkForUpdate` 161, `installUpdate` 207, `isNewerVersion` 419; oculta el panel en Snap/Flatpak/Store. |
 | Enlaces | `links.ts` (42) | `REPOSITORY_URL` 4, `openExternal` 12, `isExerciseVideoUrl` 35 (HTTPS; usa `open_external` en Tauri). |
 | Guardia de entrada | `inputGuard.ts` | `installInputGuard` 17: solo texto plano al pegar, bloqueo de drop/contexto. |
@@ -698,11 +712,11 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 
 ## 9. Pruebas, benchmarks y verificación
 
-### 9.1 Vitest (`npm test`, 11 archivos, 121 casos)
+### 9.1 Vitest (`npm test`, 11 archivos, 123 casos)
 
 | Archivo | Casos | Cubre |
 | :--- | ---: | :--- |
-| `metrics.test.ts` | 30 | Reductores, energía, composición (Fuchs/Brennen/Boer, DA 2023), agua, saciedad, autoconsistencia. |
+| `metrics.test.ts` | 31 | Reductores, energía, composición (Fuchs/Brennen/Boer, DA 2023), agua, saciedad, autoconsistencia, formato exacto de fechas con `Intl` cacheado. |
 | `bodyRange.test.ts` | 20 | Rangos OMS, objetivo por composición, fuerza/pasos, ritmo, intervalo 90 %, proyecciones largas. |
 | `foodDb.test.ts` | 14 | 521 alimentos, unidades, búsqueda sin acentos, GTIN/checksum, OFF. |
 | `wellness.test.ts` | 7 | Resumen ≤5 palabras, altas/bajas, programación, rachas. |
@@ -711,7 +725,7 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 | `barcodeCatalog.test.ts` | 4 | Catálogo AR/PE/MX y variantes GTIN-14. |
 | `meals.test.ts` | 2 | Caducidad y borrado del borrador diario. |
 | `updater.test.ts` | 9 | Comparación semántica de versiones, mensaje MSIX y regresión con el `latest.json` publicado real (detección y firmas con `version:`). |
-| `vault.test.ts` | 4 | Guardia de eventos mock y limpieza de datos corruptos en navegador. |
+| `vault.test.ts` | 5 | Guardia de eventos mock, limpieza de datos corruptos y caché de append con invalidación por cambio externo. |
 
 ### 9.2 Playwright y Rust
 
@@ -721,6 +735,12 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
   `barcode.rs` (16), `commands.rs` (11) y `vault.rs` (36). CI ejecuta `cargo test`, `clippy -D warnings`,
   `cargo deny check` y `cargo audit`.
 - `src-tauri/examples/bench_vault.rs`: benchmark manual de serialización de 10.000 eventos.
+- Verificación 0.10.9: `cargo clippy --all-targets -- -D warnings` limpio tras corregir dos
+  avisos en tests (`vault.rs:3729`, `barcode.rs:1032`); `cargo test` 72 pruebas (1 ignorada).
+  Auditoría de estrés con 3.650 días / 22.329 eventos: Progreso ~450 → ~150 ms, append en
+  navegador ~127 → ~20 ms, `backup_status` con 7 copias ~63 µs; el índice por metadatos evita
+  la lectura completa (0,4 ms frente a 74 ms). `content-visibility` se descartó: ganancia no
+  concluyente y riesgo de saltos de scroll.
 
 ---
 
@@ -737,7 +757,7 @@ mediana por familia, factor Huber y produce `avg`/`min`/`max`, `fatMass`, `leanM
 
 ### 10.2 Versión y firma
 
-- `VERSION = 0.10.8`, `VAULT_SCHEMA_VERSION = 1`; `scripts/sync-version.mjs` propaga la
+- `VERSION = 0.10.9`, `VAULT_SCHEMA_VERSION = 1`; `scripts/sync-version.mjs` propaga la
   versión a `package.json`, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`,
   `package-lock.json`, `snapcraft.yaml`, metainfo Flatpak y `tauri.properties` Android
   (`versionCode = major·1.000.000 + minor·1.000 + patch`).
@@ -781,7 +801,7 @@ versiones y SHAs de actions; no tocan lógica de la app.
 | `docs/KEYSTORES.md` / `docs/RELEASE_SECRETS.md` | Claves y secretos. |
 | `docs/MICROSOFT_STORE.md` | Identidad MSIX. |
 | `DECISIONES.md` / `CONTRIBUTING.md` | Decisiones de diseño y reglas de contribución. |
-| `docs/AVANCES.md`, `docs/releases/v*.md` | Estado e hitos. |
+| `docs/AVANCES.md`, `docs/releases/v*.md` (incl. `v0.10.9.md`) | Estado, hitos y notas de cada release. |
 | `docs/CHECKLIST_SEGURIDAD.md` | Fases de endurecimiento (contiene evidencia congelada: verificar antes de citar). |
 | `docs/CHECKLIST_*SCANER*.md`, `docs/REVISION_APPS_LIBRES_ESCANER.md` | Históricas: el escáner de cámara se retiró en 0.9.9. |
 

@@ -31,7 +31,7 @@ import { ACCENTS, FONT_SCALES, useTheme } from './theme';
 import UpdatePanel from './components/UpdatePanel';
 import { WindowControls, WindowResizeHandles } from './components/WindowChrome';
 import { errorText } from './errors';
-import { openPrivacyPolicy, openRepository, REPOSITORY_URL } from './links';
+import { openRepository } from './links';
 
 type View = 'panel' | 'training' | 'history' | 'body' | 'wellness';
 type ToastTone = 'success' | 'error' | 'info';
@@ -681,10 +681,6 @@ export default function App() {
         <div className="sidebar-spacer" />
 
         <div className="sidebar-footer">
-          <div className="vault-chip" title={vault ?? undefined}>
-            <span className="status-dot" />
-            <span className="vault-chip-name">{vaultName}</span>
-          </div>
           <button
             type="button"
             className="settings-btn"
@@ -693,15 +689,6 @@ export default function App() {
             onClick={() => setSettingsOpen(true)}
           >
             <Icon name="settings" size={17} /> <span className="sidebar-footer-label">{t('settings', lang)}</span>
-          </button>
-          <button
-            type="button"
-            className="settings-btn"
-            aria-label={tx(lang, 'Repositorio', 'Repository')}
-            onClick={() => void openRepository().catch((e) => notify(errorText(e), 'error'))}
-            title={REPOSITORY_URL}
-          >
-            <Icon name="repo" size={17} /> <span className="sidebar-footer-label">{tx(lang, 'Repositorio', 'Repository')}</span>
           </button>
         </div>
       </aside>
@@ -941,36 +928,8 @@ export default function App() {
                     ]}
                   />
                 </div>
-                <div className="settings-row">
-                  <span className="muted">{tx(lang, 'Formato instalado', 'Installed format')}</span>
-                  <span className="value mono">{info?.install_format ?? '—'}</span>
-                </div>
-                <div className="settings-row">
-                  <span className="muted">{tx(lang, 'Código de barras', 'Barcode')}</span>
-                  <span className="value small">
-                    {tx(
-                      lang,
-                      'Se escribe o pega en Panel → Ingesta',
-                      'Type or paste it in Dashboard → Intake',
-                    )}
-                  </span>
-                </div>
               </section>
               <section className="settings-tab-panel" role="tabpanel" hidden={settingsTab !== 'vault'} id={"settings-panel-vault"} aria-labelledby={"settings-tab-vault"}>
-                <div className="settings-row">
-                  <span className="muted">{tx(lang, 'Bóveda', 'Vault')}</span>
-                  <span className="value" title={vault ?? undefined}>{vaultName}</span>
-                </div>
-                {vaultDataDir && (
-                  <div className="settings-row">
-                    <span className="muted">{tx(lang, 'Datos de la app', 'App data')}</span>
-                    <span className="value mono small">{vaultDataDir}</span>
-                  </div>
-                )}
-                <div className="settings-row">
-                  <span className="muted">{tx(lang, 'Dispositivo', 'Device')}</span>
-                  <span className="value mono">{deviceId}</span>
-                </div>
                 <div className="settings-row">
                   <label className="muted" htmlFor="profile-name">{tx(lang, 'Tu nombre', 'Your name')}</label>
                   <div className="row wrap">
@@ -986,6 +945,11 @@ export default function App() {
                       {tx(lang, 'Guardar', 'Save')}
                     </button>
                   </div>
+                </div>
+                <div className="row wrap" style={{ marginTop: 8 }}>
+                  <button className="btn btn-primary btn-sm" onClick={chooseVault}>
+                    <Icon name="history" size={14} /> {tx(lang, 'Cambiar bóveda', 'Change vault')}
+                  </button>
                 </div>
                 <div className="notice notice-info">
                   <Icon name="info" size={16} />
@@ -1200,16 +1164,12 @@ export default function App() {
                   <span className="value">{info?.version ?? '—'}</span>
                 </div>
                 <div className="settings-row">
-                  <span className="muted">Commit</span>
-                  <span className="value mono">{info?.commit ?? '—'}</span>
-                </div>
-                <div className="settings-row">
                   <span className="muted">Build</span>
                   <span className="value">{info?.build_date ?? '—'}</span>
                 </div>
                 <div className="settings-row">
-                  <span className="muted">{tx(lang, 'Esquema de bóveda', 'Vault schema')}</span>
-                  <span className="value">v{info?.vault_schema_version ?? '—'}</span>
+                  <span className="muted">{tx(lang, 'Creador', 'Creator')}</span>
+                  <span className="value">Wulflo (Alonso)</span>
                 </div>
                 <div className="settings-row">
                   <span className="muted">{tx(lang, 'Eventos', 'Events')}</span>
@@ -1224,25 +1184,8 @@ export default function App() {
                     <Icon name="repo" size={14} /> {tx(lang, 'Abrir GitHub', 'Open GitHub')}
                   </button>
                 </div>
-                <div className="settings-row">
-                  <span className="muted">{tx(lang, 'Privacidad', 'Privacy')}</span>
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => void openPrivacyPolicy().catch((e) => notify(errorText(e), 'error'))}
-                  >
-                    <Icon name="info" size={14} /> {tx(lang, 'Ver política de privacidad', 'View privacy policy')}
-                  </button>
-                </div>
               </section>
               </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-ghost" onClick={() => setSettingsOpen(false)}>
-                {tx(lang, 'Cerrar', 'Close')}
-              </button>
-              <button className="btn btn-primary" onClick={chooseVault}>
-                <Icon name="history" size={15} /> {tx(lang, 'Cambiar bóveda', 'Change vault')}
-              </button>
             </div>
           </div>
         </div>

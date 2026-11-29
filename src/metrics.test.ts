@@ -10,6 +10,8 @@ import {
   computeWaterGuidance,
   daysBetween,
   estimateTraining,
+  formatProjectionDate,
+  formatShort,
   goalModeFromEvents,
   latestMeasurement,
   latestNutrition,
@@ -31,6 +33,7 @@ import {
 } from './metrics';
 import type { BodyMeasures, Exercise, VaultEvent } from './types';
 import { bmrAgeAdjusted, bmrDynamic, bmrEquationLabel } from './energy';
+import { locale } from './i18n';
 
 const BODY: BodyMeasures = {
   sex: 'male',
@@ -657,5 +660,19 @@ describe('metrics', () => {
     expect(good!.energyDensity).toBeLessThan(poor!.energyDensity as number);
     expect(good!.drivers).toHaveLength(6);
     expect(good!.diagnosis).toMatch(/saciedad/i);
+  });
+});
+
+describe('formatShort y formatProjectionDate', () => {
+  it('mantienen el formato exacto de toLocaleDateString en ambos idiomas', () => {
+    const date = new Date(2026, 10, 29);
+    for (const lang of ['es', 'en'] as const) {
+      expect(formatShort('2026-11-29', lang)).toBe(
+        date.toLocaleDateString(locale(lang), { day: '2-digit', month: 'short' }),
+      );
+      expect(formatProjectionDate('2026-11-29', lang)).toBe(
+        date.toLocaleDateString(locale(lang), { day: '2-digit', month: 'short', year: 'numeric' }),
+      );
+    }
   });
 });

@@ -48,6 +48,13 @@ código de aplicación salvo que te lo pidan explícitamente.
       el cambio de sección en Android con bóveda grande; en navegador con datos de ejemplo
       dio 27–33 ms.
 
+**Implementado en 0.10.9:** `formatShort`/`formatProjectionDate` (`metrics.ts`) reutilizan
+`Intl.DateTimeFormat` por idioma en vez de `toLocaleDateString` por punto: con 10 años de
+datos, `exerciseSeries` (2.087 puntos) bajó de ~154 ms a ~5 ms en el formateo y
+Entrenamiento → Progreso de ~450 ms a ~150 ms. No reintroducir `toLocaleDateString` en bucles
+de series. `content-visibility` en tarjetas se evaluó y se descartó: ganancia no concluyente
+con riesgo de saltos de scroll.
+
 ### 2.2 CSS / paint (compositor)
 
 - [ ] **Cero `box-shadow` con desenfoque, `filter: blur()` ni `backdrop-filter` en áreas
@@ -99,6 +106,12 @@ código de aplicación salvo que te lo pidan explícitamente.
 - [ ] ¿Las cachés tienen límite o caducidad? (borrador de comidas `bt.meal.draft.v1`
       se descarta si no es de hoy; catálogo se carga una sola vez).
 - [ ] ¿No se retienen eventos antiguos en closures ni mapas que crezcan sin límite?
+
+**Implementado en 0.10.9:** `mockCache` en `vault.ts` guarda el array del modo navegador
+junto al texto leído de `localStorage`, así que `appendEvent` no vuelve a parsear toda la
+bóveda (~127 ms → ~20 ms con 10 años de datos). Si el texto cambia (otra pestaña), se
+revalida; `clearMockData()` lo invalida. Es solo modo navegador: en Tauri cada append ya
+es un archivo nuevo.
 
 ---
 

@@ -10,13 +10,13 @@ La app se instala en **inglés** por defecto; se puede cambiar a español desde 
 
 El diálogo **Ajustes** se organiza en pestañas horizontales; la última pestaña usada se recuerda en el próximo arranque. Se puede cambiar de pestaña con el ratón o con las flechas izquierda/derecha del teclado.
 
-- **Apariencia**: tema claro/oscuro, color de acento, **tamaño de texto** (100/110/120/130/150 %) e idioma; además, el formato instalado y el recordatorio de dónde se introduce el código de barras.
-- **Bóveda**: ruta de la bóveda, datos de la app, dispositivo, **tu nombre** (saludo de la cabecera), aviso de privacidad/red, aviso de modo navegador y carga de datos de ejemplo (solo en el navegador).
+- **Apariencia**: tema claro/oscuro, color de acento, **tamaño de texto** (100/110/120/130/150 %) e idioma.
+- **Bóveda**: **tu nombre** (saludo de la cabecera), botón para cambiar de bóveda, aviso de privacidad/red, aviso de modo navegador y carga de datos de ejemplo (solo en el navegador).
 - **Copias**: estado y tamaño de las copias `longlife`, creación de la copia del día, restauración no destructiva de eventos que falten y borrado de copias (irreversible).
 - **Actualizaciones**: comprobación manual e instalación opcional.
-- **Acerca de**: versión, commit, fecha de build, esquema de bóveda, número de eventos y enlaces al repositorio y a la política de privacidad.
+- **Acerca de**: versión, fecha de build, creador (Wulflo/Alonso), número de eventos y enlace al repositorio.
 
-Desde el pie del diálogo se puede cambiar de bóveda.
+En la pestaña **Bóveda** hay un botón **Cambiar bóveda**; el diálogo se cierra con la «X» de la cabecera.
 
 Al seleccionar la bóveda por primera vez se ofrece un campo opcional **Tu nombre**. Si se rellena, se guarda como evento `profile.saved` en esa bóveda y la cabecera muestra «Hola, *nombre*»; si se deja vacío aparece el aviso «Datos locales · sin cuentas · sin telemetría». El nombre también se puede introducir o cambiar después en **Ajustes → Bóveda → Tu nombre**.
 

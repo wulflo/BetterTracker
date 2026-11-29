@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VaultEvent } from './types';
-import { isValidVaultEvent, listEvents } from './vault';
+import { appendEvent, clearMockData, isValidVaultEvent, listEvents } from './vault';
 
 let store: Record<string, string>;
 
@@ -55,5 +55,22 @@ describe('mockEvents del modo navegador', () => {
       await expect(listEvents()).resolves.toEqual([]);
       expect(store['bt.mock.events']).toBeUndefined();
     }
+  });
+
+  it('reutiliza la caché al append y detecta cambios externos', async () => {
+    store['bt.mock.events'] = JSON.stringify([validEvent]);
+    await expect(listEvents()).resolves.toEqual([validEvent]);
+
+    const second: VaultEvent = { ...validEvent, id: 'e2', kind: 'mood.logged' };
+    await appendEvent(second);
+    await expect(listEvents()).resolves.toEqual([validEvent, second]);
+
+    // Otra pestaña cambió la bóveda: el texto ya no coincide y se revalida.
+    const external: VaultEvent = { ...validEvent, id: 'e3' };
+    store['bt.mock.events'] = JSON.stringify([external]);
+    await expect(listEvents()).resolves.toEqual([external]);
+
+    clearMockData();
+    await expect(listEvents()).resolves.toEqual([]);
   });
 });

@@ -10,13 +10,13 @@ The app installs in **English** by default; you can switch to Spanish from **Set
 
 The **Settings** dialog uses horizontal tabs; the last tab you used is remembered on the next launch. You can switch tabs with the mouse or with the left/right arrow keys.
 
-- **Appearance**: light/dark theme, accent color, **text size** (100/110/120/130/150%) and language; also the installed format and a reminder of where to enter barcodes.
-- **Vault**: vault path, app data, device, **your name** (header greeting), privacy/network notice, browser-mode notice and sample data (browser only).
+- **Appearance**: light/dark theme, accent color, **text size** (100/110/120/130/150%) and language.
+- **Vault**: **your name** (header greeting), a button to change vault, privacy/network notice, browser-mode notice and sample data (browser only).
 - **Backups**: status and size of `longlife` copies, create today's copy, non-destructive restore of missing events and deletion of copies (irreversible).
 - **Updates**: manual check and optional install.
-- **About**: version, commit, build date, vault schema, event count and links to the repository and privacy policy.
+- **About**: version, build date, creator (Wulflo/Alonso), event count and link to the repository.
 
-The dialog footer lets you change the vault.
+The **Vault** tab has a **Change vault** button; the dialog is closed with the «X» in the header.
 
 The first time you select a vault, an optional **Your name** field is offered. If filled in, it is saved as a `profile.saved` event in that vault and the header shows «Hi, *name*»; if left empty, the header keeps the «Local data · no accounts · no telemetry» notice. The name can also be entered or changed later in **Settings → Vault → Your name**.
 
