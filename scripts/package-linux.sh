@@ -10,7 +10,7 @@
 #
 # Después:
 #   snapcraft pack
-#   flatpak-builder --force-clean --repo=repo flatpak_app packaging/flatpak/com.bettertracker.desktop.yml
+#   flatpak-builder --force-clean --repo=repo flatpak_app packaging/flatpak/io.github.wulflo.BetterTracker.yml
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -55,4 +55,4 @@ test -f "$dest/usr/share/icons/hicolor/512x512/apps/better-tracker.png"
 
 echo "Raíz del .deb lista en $dest"
 echo "  snap:     snapcraft pack"
-echo "  flatpak:  flatpak-builder --force-clean --repo=repo flatpak_app packaging/flatpak/com.bettertracker.desktop.yml"
+echo "  flatpak:  flatpak-builder --force-clean --repo=repo flatpak_app packaging/flatpak/io.github.wulflo.BetterTracker.yml"

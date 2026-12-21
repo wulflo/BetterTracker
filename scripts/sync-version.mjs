@@ -89,7 +89,7 @@ const metainfoPath = join(
   ROOT,
   'packaging',
   'flatpak',
-  'com.bettertracker.desktop.metainfo.xml',
+  'io.github.wulflo.BetterTracker.metainfo.xml',
 );
 try {
   let metainfo = readFileSync(metainfoPath, 'utf8');

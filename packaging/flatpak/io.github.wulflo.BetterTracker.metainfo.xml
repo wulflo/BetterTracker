@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.wulflo.BetterTracker</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Better Tracker</name>
+  <summary>Track workouts, body and nutrition</summary>
+  <description>
+    <p>
+      Better Tracker brings training, body composition, nutrition and weekly
+      load together in a local-first desktop app.
+    </p>
+    <p>
+      Log workouts, weight, measurements, meals and water; follow fat progress,
+      macros and weekly muscle load. Everything is stored in a local vault with
+      no accounts and no cloud.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.wulflo.BetterTracker.desktop</launchable>
+  <url type="homepage">https://github.com/wulflo/BetterTracker</url>
+  <url type="bugtracker">https://github.com/wulflo/BetterTracker/issues</url>
+  <url type="vcs-browser">https://github.com/wulflo/BetterTracker</url>
+  <developer id="github.com.wulflo">
+    <name>Alonso</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Dashboard with training, body and nutrition metrics</caption>
+      <image type="source">https://raw.githubusercontent.com/wulflo/BetterTracker/main/docs/screenshots/dashboard.en.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Workout history</caption>
+      <image type="source">https://raw.githubusercontent.com/wulflo/BetterTracker/main/docs/screenshots/history.en.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Nutrition tracking</caption>
+      <image type="source">https://raw.githubusercontent.com/wulflo/BetterTracker/main/docs/screenshots/nutrition.en.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Training session</caption>
+      <image type="source">https://raw.githubusercontent.com/wulflo/BetterTracker/main/docs/screenshots/training.en.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.10.9" date="2026-11-29"/>
+  </releases>
+</component>

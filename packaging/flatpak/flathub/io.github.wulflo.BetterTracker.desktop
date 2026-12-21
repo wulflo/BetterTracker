@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Better Tracker
+Comment=Training, body composition and nutrition tracker
+Exec=better-tracker %U
+Icon=io.github.wulflo.BetterTracker
+Terminal=false
+Categories=Utility;
+Keywords=fitness;training;nutrition;body;tracker;
+StartupNotify=true

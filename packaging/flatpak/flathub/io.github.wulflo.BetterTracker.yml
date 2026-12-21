@@ -1,0 +1,67 @@
+# Manifest de Flathub para Better Tracker (build desde fuente).
+#
+# No empaqueta el .deb: compila la app dentro del sandbox con Node y Rust del
+# SDK. Las fuentes de npm y Cargo se generan antes del build (ver README.md).
+id: io.github.wulflo.BetterTracker
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: better-tracker
+
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.node22
+  - org.freedesktop.Sdk.Extension.rust-stable
+
+build-options:
+  append-path: /usr/lib/sdk/node22/bin:/usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/better-tracker/cargo
+    XDG_CACHE_HOME: /run/build/better-tracker/flatpak-node/cache
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # La bóveda puede estar en cualquier carpeta del directorio personal.
+  - --filesystem=home
+  # Búsqueda de productos y comprobación de actualizaciones.
+  - --share=network
+
+modules:
+  - name: better-tracker
+    buildsystem: simple
+    build-options:
+      env:
+        HOME: /run/build/better-tracker
+        npm_config_cache: /run/build/better-tracker/flatpak-node/npm-cache
+        npm_config_offline: 'true'
+    sources:
+      # En el envío a Flathub: type: git + tag/commit de la release.
+      - type: dir
+        path: ../../..
+        skip:
+          - .git
+          - .flatpak-builder
+          - builddir
+          - dist
+          - node_modules
+          - repo
+          - src-tauri/target
+      - node-sources.json
+      - cargo-sources.json
+      - type: file
+        path: ../io.github.wulflo.BetterTracker.metainfo.xml
+      - type: file
+        path: io.github.wulflo.BetterTracker.desktop
+      - type: file
+        path: ../../../src-tauri/icons/128x128@2x.png
+    build-commands:
+      - npm ci --offline --ignore-scripts
+      - npm run build
+      - cargo build --release --locked --offline --manifest-path src-tauri/Cargo.toml
+      - install -Dm755 src-tauri/target/release/better-tracker /app/bin/better-tracker
+      - install -Dm644 io.github.wulflo.BetterTracker.desktop /app/share/applications/io.github.wulflo.BetterTracker.desktop
+      - install -Dm644 io.github.wulflo.BetterTracker.metainfo.xml /app/share/metainfo/io.github.wulflo.BetterTracker.metainfo.xml
+      - install -Dm644 128x128@2x.png /app/share/icons/hicolor/256x256/apps/io.github.wulflo.BetterTracker.png
+      - install -Dm644 LICENSE /app/share/licenses/io.github.wulflo.BetterTracker/LICENSE

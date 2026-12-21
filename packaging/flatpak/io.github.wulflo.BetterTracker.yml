@@ -8,7 +8,7 @@
 # Este .flatpak está pensado para adjuntarse a GitHub Releases. Para Flathub
 # hay que compilar desde fuente dentro del SDK y usar un APP_ID verificable
 # (por ejemplo io.github.wulflo.BetterTracker).
-id: com.bettertracker.desktop
+id: io.github.wulflo.BetterTracker
 runtime: org.gnome.Platform
 # GNOME 48 y anteriores traen WebKitGTK 2.48, que en algunos equipos mata con
 # SIGKILL el proceso web nada más cargar la primera página (la app "no abre").
@@ -39,14 +39,14 @@ modules:
       - type: dir
         path: ../linux/deb-root
       - type: file
-        path: com.bettertracker.desktop.metainfo.xml
+        path: io.github.wulflo.BetterTracker.metainfo.xml
     build-commands:
       - install -Dm755 usr/bin/better-tracker /app/bin/better-tracker
 
       # El .desktop del .deb se llama como productName: "Better Tracker.desktop".
-      - install -Dm644 "usr/share/applications/Better Tracker.desktop" /app/share/applications/com.bettertracker.desktop.desktop
-      - sed -i 's/^Icon=.*/Icon=com.bettertracker.desktop/' /app/share/applications/com.bettertracker.desktop.desktop
-      - sed -i 's/^Categories=.*/Categories=Utility;/' /app/share/applications/com.bettertracker.desktop.desktop
+      - install -Dm644 "usr/share/applications/Better Tracker.desktop" /app/share/applications/io.github.wulflo.BetterTracker.desktop
+      - sed -i 's/^Icon=.*/Icon=io.github.wulflo.BetterTracker/' /app/share/applications/io.github.wulflo.BetterTracker.desktop
+      - sed -i 's/^Categories=.*/Categories=Utility;/' /app/share/applications/io.github.wulflo.BetterTracker.desktop
 
-      - install -Dm644 usr/share/icons/hicolor/512x512/apps/better-tracker.png /app/share/icons/hicolor/512x512/apps/com.bettertracker.desktop.png
-      - install -Dm644 com.bettertracker.desktop.metainfo.xml /app/share/metainfo/com.bettertracker.desktop.metainfo.xml
+      - install -Dm644 usr/share/icons/hicolor/512x512/apps/better-tracker.png /app/share/icons/hicolor/512x512/apps/io.github.wulflo.BetterTracker.png
+      - install -Dm644 io.github.wulflo.BetterTracker.metainfo.xml /app/share/metainfo/io.github.wulflo.BetterTracker.metainfo.xml
