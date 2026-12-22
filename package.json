@@ -10,7 +10,8 @@
     "icons": "node scripts/generate-icons.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test": "vitest run"
+    "test": "vitest run",
+    "flatpak:submission": "node scripts/flatpak-submission.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

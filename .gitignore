@@ -78,3 +78,6 @@ test-results/
 playwright-report/
 blob-report/
 .playwright/
+
+# Carpeta generada para el envío a Flathub (npm run flatpak:submission).
+packaging/flatpak/submission/
