@@ -59,7 +59,10 @@ modules:
     build-commands:
       - npm ci --offline --ignore-scripts
       - npm run build
-      - cargo build --release --locked --offline --manifest-path src-tauri/Cargo.toml
+      # `tauri/custom-protocol` hace que generate_context!() incruste el dist en
+      # el binario. Sin ella (cargo directo, no `tauri build`) la app arranca en
+      # modo dev y el WebView intenta cargar devUrl → "localhost: Connection refused".
+      - cargo build --release --locked --offline --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
       - install -Dm755 src-tauri/target/release/better-tracker /app/bin/better-tracker
       - install -Dm644 io.github.wulflo.BetterTracker.desktop /app/share/applications/io.github.wulflo.BetterTracker.desktop
       - install -Dm644 io.github.wulflo.BetterTracker.metainfo.xml /app/share/metainfo/io.github.wulflo.BetterTracker.metainfo.xml
